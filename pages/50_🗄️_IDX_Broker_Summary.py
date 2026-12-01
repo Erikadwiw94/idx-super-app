@@ -103,7 +103,7 @@ if st.sidebar.button("🔍 Tampilkan Data", type="primary"):
             display_cols = ['broker_code', 'Code', 'Name', 'BVol', 'BVal', 'BAvg', 'SVol', 'SVal', 'SAvg', 'NVol', 'NVal']
             display_cols = [c for c in display_cols if c in df.columns]
             
-            st.dataframe(df[display_cols], use_container_width=True, hide_index=True)
+            st.dataframe(df[display_cols], width="stretch", hide_index=True)
             
             csv = df[display_cols].to_csv(index=False).encode('utf-8')
             st.download_button("📥 Download Data (CSV)", csv, file_name=f"{ticker}_{selected_date}.csv", mime="text/csv")

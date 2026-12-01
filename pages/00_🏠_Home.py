@@ -156,7 +156,9 @@ for cat in categories:
     cols = st.columns(2)
     for i, (path, title, desc) in enumerate(cat["pages"]):
         with cols[i % 2]:
-            st.page_link(f"pages/{path}", label=f"**{title}**", help=desc)
+            if st.button(f"**{title}**", help=desc, width="stretch"):
+
+                st.switch_page(f"pages/{path}")
             st.caption(f"    _{desc}_")
 
 st.markdown("""
@@ -165,3 +167,4 @@ st.markdown("""
     Streamlit • FastAPI • Next.js • Deno • Bun • Docker • PostgreSQL • MCP
 </div>
 """, unsafe_allow_html=True)
+

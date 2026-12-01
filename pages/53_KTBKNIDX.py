@@ -58,7 +58,7 @@ if st.button("🚀 Tarik Pengumuman Terbaru", type="primary"):
                         df = pd.read_csv(latest_file)
                     else:
                         df = pd.read_excel(latest_file)
-                    st.dataframe(df, use_container_width=True)
+                    st.dataframe(df, width="stretch")
                 except Exception as e:
                     st.warning(f"Gagal membaca file hasil: {e}")
                     

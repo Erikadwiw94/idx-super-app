@@ -1,117 +1,140 @@
 import streamlit as st
-import os, ast, re, subprocess, socket
+import os
+import re
+import socket
+import subprocess
 import pandas as pd
 
-st.title("✅ System Health Check")
-st.write("Uji semua halaman web dan dependensinya secara otomatis.")
+st.set_page_config(page_title="System Health Check", page_icon="✅", layout="wide")
+st.title("✅ System Health Check (Full Diagnostics)")
+st.write("Memeriksa semua halaman, service (port), dan dependensi secara otomatis.")
 st.divider()
 
-PAGES_DIR = "/home/server/web-gabungan/pages"
-SERVER_DIR = "/home/server"
-
-def check_syntax(fp):
-    try:
-        with open(fp) as f: ast.parse(f.read())
-        return True, ""
-    except SyntaxError as e: return False, f"Line {e.lineno}: {e.msg}"
-    except Exception as e: return False, str(e)
-
-def check_port(port):
-    try:
-        with socket.create_connection(("127.0.0.1", int(port)), timeout=1): return True
-    except: return False
-
-def check_folder(f):
-    return os.path.isdir(os.path.join(SERVER_DIR, f))
-
-def check_file(f):
-    return os.path.exists(os.path.join(SERVER_DIR, "web-gabungan", f))
-
-EXTERNAL = {
-    "11_🤖_Sentimeter": [("port", "3001")],
-    "16_🚀_BOZ_NextJS": [("port", "21526")],
-    "17_💎_IDX_UI": [("port", "50270")],
-    "18_📊_Fundamental_UI": [("port", "8504")],
-    "19_📊_Stock_Analyst": [("port", "8503")],
-    "30_🏦_IDX_API": [("port", "52060")],
-    "09_⚙️_Backtest_Wyckoff": ["idx-quant-research-platform"],
-    "12_🧠_StockAI": ["stockai"],
-    "13_🤖_AI_Saham": ["ai-saham"],
-    "23_📥_Bulk_Download": ["Bulk-Download-Table-From-IDX"],
-    "24_🎯_Saftrade": ["Saftrade"],
-    "25_Idx_Broker_Summary": ["idx-transaction-summary"],
-    "26_🚀_Pulse_CLI": ["Pulse-CLI"],
-    "28_🏦_IDX_SDK": ["idx-indonesia-stock-exchange"],
-    "31_📋_Indeks_Konstituen": ["IDX-Data"],
-    "32_📑_IDXLens": ["idxlens"],
-    "33_Stock_MCP_Pro": ["stock_mcp"],
+# --- DEFINISI SERVICE (PORT) YANG HARUS JALAN ---
+SERVICES = {
+    "Streamlit Utama": 8502,
+    "Quant Research": 8507,
+    "Stock Analyst (appv1)": 8503,
+    "BOZ NextJS": 21526,
+    "IDX-UI (Vite)": 5173,
+    "jv-idx-mcp (MCP)": 8000,
+    "Saftrade (N/A)": None,
+    "Sentimeter Backend": 3001,
+    "Sentimeter Frontend": 3000,
+    "Bursarium": 52061,
+    "IDX-API": 52060,
+    "Auto News": 3131,
 }
 
-# === TOMBOL AKSI DI TENGAH ===
-st.markdown("### 🔧 Aksi Cepat")
-c1, c2, c3 = st.columns(3)
-with c1:
-    if st.button("🔄 Refresh Health Check", use_container_width=True):
-        st.rerun()
-with c2:
-    if st.button("🐳 Nyalakan Semua Docker", use_container_width=True):
-        with st.spinner("Menyalakan Docker..."):
-            for ct in ["jv-idx-mcp","maverick-mcp-backend-1","maverick-mcp-postgres-1","maverick-mcp-redis-1","idx-stock-api","idx-report-server"]:
-                subprocess.run(["docker","start",ct], capture_output=True)
-            st.success("✅ Docker dinyalakan!")
-            st.rerun()
-with c3:
-    if st.button("🔁 Restart Web", use_container_width=True):
-        subprocess.Popen(["systemctl","restart","idxweb"])
-        st.success("✅ Web direstart. Refresh dalam 5 detik.")
+def check_port(port):
+    if port is None:
+        return "N/A"
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=0.5):
+            return "🟢 Online"
+    except:
+        return "🔴 Offline"
 
-st.divider()
+def check_syntax(filepath):
+    try:
+        with open(filepath, "r", encoding="utf-8") as f:
+            content = f.read()
+        compile(content, filepath, "exec")
+        return "🟢 OK"
+    except SyntaxError as e:
+        return f"❌ Syntax Error (Line {e.lineno})"
+    except Exception as e:
+        return f"❌ Error: {str(e)[:30]}"
 
-# Scan halaman
-page_files = sorted([f for f in os.listdir(PAGES_DIR) if f.endswith(".py")])
-st.markdown(f"### 📊 Scanning {len(page_files)} halaman...")
-
-results = []
-for pf in page_files:
-    fp = os.path.join(PAGES_DIR, pf)
-    name = pf.replace(".py", "")
-    ok, err = check_syntax(fp)
-    
-    if not ok:
-        results.append({"Halaman": name, "Syntax": "❌", "Dependensi": err, "Status": "❌ FAILED"})
-        continue
-    
+def check_imports(filepath):
+    """Deteksi import library yang mungkin belum terinstall."""
     missing = []
-    for dep in EXTERNAL.get(name, []):
-        if isinstance(dep, tuple) and dep[0] == "port":
-            if not check_port(dep[1]): missing.append(f"Port {dep[1]} offline")
-        elif isinstance(dep, str):
-            if not check_folder(dep): missing.append(f"Folder {dep}/ tidak ada")
-    
-    status = "⚠️ Butuh Setup" if missing else "✅ OK"
-    dep_txt = "; ".join(missing[:2]) + (f" (+{len(missing)-2})" if len(missing) > 2 else "") if missing else "OK"
-    results.append({"Halaman": name, "Syntax": "✅", "Dependensi": dep_txt, "Status": status})
+    with open(filepath, "r", encoding="utf-8") as f:
+        content = f.read()
+    imports = re.findall(r'^(?:from|import)\s+([a-zA-Z_][\w]*)', content, re.MULTILINE)
+    ignore = ['streamlit', 'os', 'sys', 're', 'json', 'time', 'datetime', 'asyncio', 'subprocess']
+    for lib in set(imports):
+        if lib in ignore or lib.startswith('_'):
+            continue
+        try:
+            __import__(lib)
+        except ImportError:
+            missing.append(lib)
+    return missing
 
-total = len(results)
-ok_n = sum(1 for r in results if r["Status"] == "✅ OK")
-warn_n = sum(1 for r in results if r["Status"] == "⚠️ Butuh Setup")
-fail_n = sum(1 for r in results if r["Status"] == "❌ FAILED")
+# --- CEK SEMUA HALAMAN ---
+PAGES_DIR = "pages"
+pages = sorted([f for f in os.listdir(PAGES_DIR) if f.endswith(".py")])
+
+page_health = []
+for p in pages:
+    filepath = os.path.join(PAGES_DIR, p)
+    syntax_status = check_syntax(filepath)
+    missing_libs = check_imports(filepath) if "🟢" in syntax_status else ["(skip)"]
+    page_health.append({
+        "Halaman": p,
+        "Sintaks": syntax_status,
+        "Library Kurang": ", ".join(missing_libs) if missing_libs else "-"
+    })
+
+df_pages = pd.DataFrame(page_health)
+
+# --- CEK SEMUA SERVICE ---
+service_health = []
+for name, port in SERVICES.items():
+    status = check_port(port)
+    service_health.append({
+        "Service": name,
+        "Port": port if port else "N/A",
+        "Status": status
+    })
+df_services = pd.DataFrame(service_health)
+
+# --- TAMPILKAN RINGKASAN ---
+st.subheader("📊 Ringkasan")
+total_pages = len(df_pages)
+ok_pages = len(df_pages[df_pages["Sintaks"].str.contains("🟢")])
+error_pages = total_pages - ok_pages
+online_services = len(df_services[df_services["Status"].str.contains("🟢")])
+offline_services = len(df_services[df_services["Status"].str.contains("🔴")])
 
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Total", total); c2.metric("✅ OK", ok_n); c3.metric("⚠️ Setup", warn_n); c4.metric("❌ Failed", fail_n)
+c1.metric("Total Halaman", total_pages)
+c2.metric("Halaman OK", ok_pages, delta=f"{error_pages} Error" if error_pages > 0 else "Semua OK", delta_color="inverse" if error_pages > 0 else "normal")
+c3.metric("Service Online", online_services)
+c4.metric("Service Offline", offline_services, delta_color="inverse")
+
 st.divider()
 
-filter_st = st.radio("Filter:", ["Semua", "✅ OK", "⚠️ Butuh Setup", "❌ FAILED"], horizontal=True)
-if filter_st != "Semua":
-    results = [r for r in results if r["Status"] == filter_st]
+# --- TABEL SERVICE ---
+st.subheader("🌐 Status Service (Port)")
+st.dataframe(
+    df_services.style.map(
+        lambda v: "background-color: rgba(16,185,129,0.2); color: #10b981" if "🟢" in str(v) 
+        else ("background-color: rgba(239,68,68,0.2); color: #ef4444" if "🔴" in str(v) else ""),
+        subset=["Status"]
+    ),
+    use_container_width=True, hide_index=True
+)
 
-st.markdown(f"### 📋 Hasil ({len(results)} halaman)")
-if results: st.dataframe(pd.DataFrame(results), use_container_width=True, hide_index=True)
-else: st.info("Tidak ada halaman dengan status tersebut.")
+st.divider()
 
-with st.expander("🐳 Status Docker Containers"):
-    try:
-        out = subprocess.run(["docker","ps","--format","{{.Names}}\t{{.Status}}"], capture_output=True, text=True, timeout=5).stdout.strip()
-        if out: st.code(out, language="text")
-        else: st.warning("Tidak ada container aktif.")
-    except Exception as e: st.error(f"Error: {e}")
+# --- TABEL HALAMAN ---
+st.subheader(f"📄 Status {total_pages} Halaman")
+filter_error = st.checkbox("Hanya tampilkan yang Error / Butuh Setup", value=False)
+if filter_error:
+    df_display = df_pages[~df_pages["Sintaks"].str.contains("🟢")]
+else:
+    df_display = df_pages
+
+st.dataframe(
+    df_display.style.map(
+        lambda v: "background-color: rgba(16,185,129,0.2); color: #10b981" if "🟢" in str(v) 
+        else ("background-color: rgba(239,68,68,0.2); color: #ef4444" if "❌" in str(v) or "🔴" in str(v) else "background-color: rgba(236,201,75,0.2)"),
+        subset=["Sintaks"]
+    ),
+    use_container_width=True, hide_index=True
+)
+
+st.divider()
+st.info("💡 **Tips:** Untuk menyalakan service yang offline, gunakan menu **Project Hub** atau jalankan perintah di terminal sesuai dokumentasi masing-masing proyek.")

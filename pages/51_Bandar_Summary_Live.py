@@ -124,7 +124,7 @@ if st.sidebar.button("Tarik Data Broker", type="primary"):
                         if not df_buy.empty:
                             df_buy = df_buy[['broker', 'type', 'value_raw', 'avg']]
                             df_buy.columns = ['Broker', 'Tipe', 'Nilai (Rp)', 'Harga Avg']
-                            st.dataframe(df_buy, use_container_width=True, hide_index=True)
+                            st.dataframe(df_buy, width="stretch", hide_index=True)
                         else:
                             st.info("Tidak ada data pembelian.")
                             
@@ -134,7 +134,7 @@ if st.sidebar.button("Tarik Data Broker", type="primary"):
                         if not df_sell.empty:
                             df_sell = df_sell[['broker', 'type', 'value_raw', 'avg']]
                             df_sell.columns = ['Broker', 'Tipe', 'Nilai (Rp)', 'Harga Avg']
-                            st.dataframe(df_sell, use_container_width=True, hide_index=True)
+                            st.dataframe(df_sell, width="stretch", hide_index=True)
                         else:
                             st.info("Tidak ada data penjualan.")
                             
@@ -147,7 +147,7 @@ if st.sidebar.button("Tarik Data Broker", type="primary"):
                         if not df_net_aktif.empty:
                             df_net_aktif = df_net_aktif[['broker', 'type', 'net_lot', 'buy_lot', 'sell_lot', 'buy_avg', 'sell_avg']]
                             df_net_aktif.columns = ['Broker', 'Tipe', 'Net Lot', 'Beli Lot', 'Jual Lot', 'Avg Beli', 'Avg Jual']
-                            st.dataframe(df_net_aktif, use_container_width=True, hide_index=True)
+                            st.dataframe(df_net_aktif, width="stretch", hide_index=True)
                         else:
                             st.info("Tidak ada data Net Buy/Sell yang signifikan.")
                             

@@ -18,7 +18,7 @@ with col3:
     end_date = st.date_input("Tanggal Akhir:", datetime.now())
 with col4:
     st.markdown("<br>", unsafe_allow_html=True)
-    mulai = st.button("Analisis Sekarang", type="primary", use_container_width=True)
+    mulai = st.button("Analisis Sekarang", type="primary", width="stretch")
 
 st.divider()
 
@@ -47,7 +47,7 @@ if mulai:
             for t in norm.columns:
                 fig1.add_trace(go.Scatter(x=norm.index, y=norm[t], mode='lines', name=t.replace('.JK','')))
             fig1.update_layout(height=500, template="plotly_dark", hovermode="x unified")
-            st.plotly_chart(fig1, use_container_width=True)
+            st.plotly_chart(fig1, width="stretch")
             
             # 2. Statistik
             st.subheader("📋 Ringkasan Statistik")
@@ -58,7 +58,7 @@ if mulai:
                 "Return Total (%)": ((close_data.iloc[-1] / close_data.iloc[0]) - 1) * 100,
                 "Volatilitas (%)": close_data.pct_change().std() * 100,
             })
-            st.dataframe(stats.style.format("{:.2f}"), use_container_width=True)
+            st.dataframe(stats.style.format("{:.2f}"), width="stretch")
             
             # 3. Korelasi
             st.subheader("🔗 Matriks Korelasi")
@@ -70,7 +70,7 @@ if mulai:
                 colorscale='RdBu', zmin=-1, zmax=1,
                 text=corr.round(2).values, texttemplate="%{text}", textfont={"size": 14}))
             fig2.update_layout(height=400)
-            st.plotly_chart(fig2, use_container_width=True)
+            st.plotly_chart(fig2, width="stretch")
             
             # 4. Candlestick
             t_name = tickers_list[0].replace('.JK','')
@@ -78,6 +78,6 @@ if mulai:
             td = all_data.xs(tickers_list[0], axis=1, level=1) if isinstance(all_data.columns, pd.MultiIndex) else all_data
             fig3 = go.Figure(data=[go.Candlestick(x=td.index, open=td['Open'], high=td['High'], low=td['Low'], close=td['Close'], name=t_name)])
             fig3.update_layout(height=500, template="plotly_dark", xaxis_rangeslider_visible=False)
-            st.plotly_chart(fig3, use_container_width=True)
+            st.plotly_chart(fig3, width="stretch")
         except Exception as e:
             st.error(f"Error: {e}")

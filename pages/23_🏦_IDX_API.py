@@ -39,7 +39,7 @@ with col2: bulan = st.number_input("Bulan:", 1, 12, 11)
 with col3: aksi = st.selectbox("Aksi:", ["Top Gainer", "Top Loser", "Broker Summary", "Indeks", "Stock Screener"])
 with col4:
     st.markdown("<br>", unsafe_allow_html=True)
-    mulai = st.button("🚀 Tampilkan", type="primary", use_container_width=True)
+    mulai = st.button("🚀 Tampilkan", type="primary", width="stretch")
 
 st.divider()
 
@@ -57,5 +57,5 @@ if mulai:
         
         df = extract_df(data)
         if df == "empty": st.info(f"Tidak ada data untuk {bulan}/{tahun}.")
-        elif df is not None and not df.empty: st.dataframe(df, use_container_width=True, hide_index=True)
+        elif df is not None and not df.empty: st.dataframe(df, width="stretch", hide_index=True)
         else: st.warning("Data tidak ditemukan atau server offline.")

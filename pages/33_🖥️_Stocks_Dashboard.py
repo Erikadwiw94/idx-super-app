@@ -32,7 +32,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # URL Stocks Dashboard (Next.js, port 3100)
-STOCKS_URL = "http://172.19.175.140:3100"
+STOCKS_URL = "http://localhost:3100"
 
 # Render iframe full-screen
 components.iframe(STOCKS_URL, height=1080, scrolling=True)

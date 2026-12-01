@@ -1,56 +1,49 @@
 import streamlit as st
-import httpx
-import time
+import os
 
-st.title("📰 Auto News (Live API)")
-st.write("Berita dan laporan dari server `auto-news` lokal (Port 3131 & 13052).")
-st.divider()
+st.set_page_config(page_title="Auto News", page_icon="📰", layout="wide")
+st.title("📰 Auto News - Laporan Harian & Berita Lokal")
+st.write("Menampilkan laporan yang dihasilkan oleh proyek `auto-news` di server.")
 
-REPORT_API_URL = "http://localhost:3131"
-STOCK_API_URL = "http://localhost:13052"
+base_dir = "/home/server/auto-news"
+report_file = os.path.join(base_dir, "daily_report.md")
 
-col1, col2, col3 = st.columns([2.5, 2, 1.5])
-with col1:
-    layanan = st.radio("Pilih Layanan:", ["Laporan Harian", "Berita Saham"], horizontal=True)
-with col2:
-    ticker = st.text_input("Kode Saham (untuk berita):", value="BBCA").upper() if layanan == "Berita Saham" else ""
-with col3:
-    st.markdown("<br>", unsafe_allow_html=True)
-    tarik = st.button("🔍 Tarik Data", type="primary", use_container_width=True)
+# Cek apakah folder ada
+if not os.path.exists(base_dir):
+    st.error(f"Folder {base_dir} tidak ditemukan. Pastikan proyek auto-news sudah di-clone.")
+    st.stop()
 
-st.divider()
+# Pilihan tampilan
+opsi = st.radio("Pilih tampilan:", ["Laporan Harian (daily_report.md)", "File Lain di Folder auto-news"])
 
-if tarik:
-    if layanan == "Laporan Harian":
-        c1, c2 = st.columns(2)
-        with c1:
-            if st.button("🚀 Generate Laporan Baru (AI)", type="primary", use_container_width=True):
-                with st.spinner("Memerintahkan AI..."):
-                    try:
-                        with httpx.Client(timeout=120.0) as client:
-                            client.get(f"{STOCK_API_URL}/api/news/analyze")
-                            st.success("✅ Laporan sedang dibuat!")
-                    except Exception as e: st.error(f"Gagal: {e}")
-        with c2:
-            if st.button("📥 Tarik Laporan", type="secondary", use_container_width=True):
-                with st.spinner("Mengambil laporan..."):
-                    try:
-                        with httpx.Client(timeout=10.0) as client:
-                            r = client.get(f"{REPORT_API_URL}/")
-                            if "Report Not Found" in r.text:
-                                st.warning("⚠️ Belum ada laporan. Generate dulu.")
-                            else:
-                                st.success("✅ Laporan!")
-                                st.markdown(r.text, unsafe_allow_html=True)
-                    except Exception as e: st.error(f"Error: {e}")
+if opsi == "Laporan Harian (daily_report.md)":
+    target_file = report_file
+else:
+    files = [f for f in os.listdir(base_dir) if os.path.isfile(os.path.join(base_dir, f))]
+    if not files:
+        st.warning("Tidak ada file di folder auto-news.")
+        st.stop()
+    selected_file = st.selectbox("Pilih file:", files)
+    target_file = os.path.join(base_dir, selected_file)
+
+if st.button("📄 Tampilkan", type="primary"):
+    if not os.path.exists(target_file):
+        st.error(f"File tidak ditemukan: {target_file}")
+        st.info("Jalankan script `run_daily_analysis.sh` di folder auto-news untuk menghasilkan laporan.")
+        st.stop()
+
+    with open(target_file, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    st.success(f"Menampilkan: {os.path.basename(target_file)}")
+    if target_file.endswith(".md"):
+        st.markdown(content)
+    elif target_file.endswith(".json"):
+        import json
+        try:
+            data = json.loads(content)
+            st.json(data)
+        except:
+            st.code(content, language="json")
     else:
-        with st.spinner(f"Mencari berita {ticker}..."):
-            try:
-                with httpx.Client(timeout=30.0) as client:
-                    ep = f"/api/news/analyze?ticker={ticker}"
-                    r = client.get(f"{STOCK_API_URL}{ep}")
-                    try: st.json(r.json())
-                    except:
-                        st.error("Respons bukan JSON:")
-                        st.code(r.text, language="text")
-            except Exception as e: st.error(f"Error: {e}")
+        st.code(content, language="text")

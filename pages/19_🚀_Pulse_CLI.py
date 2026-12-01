@@ -23,7 +23,7 @@ with col1: ticker = st.text_input("Kode Saham:", value="BBCA").upper()
 with col2: aksi = st.selectbox("Perintah:", ["analyze", "screen", "sapta", "plan", "broker"])
 with col3:
     st.markdown("<br>", unsafe_allow_html=True)
-    mulai = st.button("🚀 Jalankan", type="primary", use_container_width=True)
+    mulai = st.button("🚀 Jalankan", type="primary", width="stretch")
 
 st.divider()
 

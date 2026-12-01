@@ -1,74 +1,81 @@
 import streamlit as st
-import os, json, glob
+import httpx
+import json
 import pandas as pd
+from datetime import datetime, timedelta
 
-st.title("🗄️ IDX Broker Summary (Dataset 2022)")
-st.write("Data transaksi per broker dari proyek `idx-transaction-summary`.")
-st.divider()
+st.set_page_config(page_title="Broker Summary Live", page_icon="📡", layout="wide")
+st.title("📡 Broker Summary (Live Data)")
+st.write("Data broker summary ditarik secara *real-time* dari server `jv-idx-mcp` lokal.")
 
-BROKER_DIR = "/home/server/idx-transaction-summary/broker"
+MCP_URL = "http://localhost:8000/mcp"
 
-def parse_val(v):
-    if not v: return 0
-    v = str(v).replace(",", "").strip()
-    for suf, mult in [("T", 1e12), ("B", 1e9), ("M", 1e6)]:
-        if v.endswith(suf): 
-            try: return float(v[:-1]) * mult
-            except: return 0
-    try: return float(v)
-    except: return 0
-
-sample_files = glob.glob(os.path.join(BROKER_DIR, "AF", "*.json"))
-dates = sorted([os.path.basename(f).replace(".json", "") for f in sample_files], reverse=True)
-
-if not dates:
-    st.error("Data broker tidak ditemukan."); st.stop()
-
-brokers = sorted([b for b in os.listdir(BROKER_DIR) if os.path.isdir(os.path.join(BROKER_DIR, b))])
-
-col1, col2, col3, col4 = st.columns([2, 2, 2.5, 1.5])
-with col1: selected_date = st.selectbox("Tanggal:", dates)
-with col2: ticker = st.text_input("Kode Saham:", value="BBCA").upper()
-with col3: broker = st.selectbox("Broker:", ["ALL (Gabungan)"] + brokers)
-with col4:
-    st.markdown("<br>", unsafe_allow_html=True)
-    mulai = st.button("🔍 Tampilkan", type="primary", use_container_width=True)
+col1, col2 = st.columns([1, 2])
+with col1:
+    ticker = st.text_input("Kode Saham (tanpa .JK):", value="BBCA").upper()
+with col2:
+    end_date = datetime.now()
+    start_date = end_date - timedelta(days=7)
+    date_range = st.date_input("Pilih Rentang Periode:", value=(start_date, end_date), max_value=datetime.now())
+    if len(date_range) == 2:
+        start_date, end_date = date_range
 
 st.divider()
 
-if mulai:
-    results = []
-    if broker == "ALL (Gabungan)":
-        for b in brokers:
-            fp = os.path.join(BROKER_DIR, b, f"{selected_date}.json")
-            if os.path.exists(fp):
-                with open(fp) as f:
-                    for item in json.load(f):
-                        if item.get("Code") == ticker: results.append(item)
-    else:
-        fp = os.path.join(BROKER_DIR, broker, f"{selected_date}.json")
-        if os.path.exists(fp):
-            with open(fp) as f:
-                for item in json.load(f):
-                    if item.get("Code") == ticker: results.append(item)
-    
-    if not results:
-        st.warning(f"Tidak ada data {ticker} pada {selected_date}.")
-    else:
-        df = pd.DataFrame(results)
-        df['BVal_Num'] = df['BVal'].apply(parse_val)
-        df['SVal_Num'] = df['SVal'].apply(parse_val)
-        df['NVal_Num'] = df['NVal'].apply(parse_val)
-        
-        tb, ts = df['BVal_Num'].sum(), df['SVal_Num'].sum()
-        st.success(f"✅ {len(df)} transaksi untuk **{ticker}** pada **{selected_date}**")
-        
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Total Beli", f"Rp {tb:,.0f}")
-        c2.metric("Total Jual", f"Rp {ts:,.0f}")
-        c3.metric("Net Value", f"Rp {tb-ts:,.0f}", "🟢 Akumulasi" if tb>ts else "🔴 Distribusi")
-        
-        st.divider()
-        cols = ['broker_code','Code','Name','BVol','BVal','BAvg','SVol','SVal','SAvg','NVol','NVal']
-        cols = [c for c in cols if c in df.columns]
-        st.dataframe(df[cols], use_container_width=True, hide_index=True)
+def parse_mcp_response(response):
+    text = response.text
+    if "data:" in text:
+        for line in reversed(text.split("\n")):
+            if line.startswith("data:"):
+                data_str = line[5:].strip()
+                if data_str:
+                    try: return json.loads(data_str)
+                    except: pass
+    try: return response.json()
+    except: return {}
+
+if st.button("Tarik Data Broker Summary", type="primary"):
+    start_str = start_date.strftime("%Y-%m-%d")
+    end_str = end_date.strftime("%Y-%m-%d")
+
+    with st.spinner(f"Menghubungi server MCP..."):
+        try:
+            headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+            with httpx.Client(timeout=120.0) as client:
+                init_payload = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "st", "version": "1.0"}}}
+                init_resp = client.post(MCP_URL, json=init_payload, headers=headers)
+                session_id = init_resp.headers.get("mcp-session-id")
+                
+                if not session_id:
+                    st.error("Gagal terhubung: Server tidak memberikan Session ID.")
+                    st.code(init_resp.text) # Tampilkan error asli
+                    st.stop()
+
+                headers["Mcp-Session-Id"] = session_id
+                client.post(MCP_URL, json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=headers)
+
+                tool_payload = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "get_broker_summary", "arguments": {"code": ticker, "start": start_str, "end": end_str}}}
+                tool_resp = client.post(MCP_URL, json=tool_payload, headers=headers)
+                
+                # --- TAMPILKAN RAW RESPONSE UNTUK DEBUG ---
+                with st.expander("Debug: Raw Response dari Server"):
+                    st.write(f"Status Code: {tool_resp.status_code}")
+                    st.code(tool_resp.text)
+
+                parsed = parse_mcp_response(tool_resp)
+
+                if "result" in parsed and "content" in parsed["result"]:
+                    raw_text = parsed["result"]["content"][0]["text"]
+                    try:
+                        data = json.loads(raw_text)
+                        st.success("✅ Data berhasil diterima!")
+                        st.json(data) # Sementara tampilkan JSON mentah dulu
+                    except Exception as e:
+                        st.error(f"Gagal membaca JSON dari isi content: {e}")
+                        st.code(raw_text)
+                else:
+                    st.error("Format respons dari server MCP tidak dikenali (tidak ada 'result' atau 'content').")
+                    st.json(parsed)
+
+        except Exception as e:
+            st.error(f"❌ Terjadi kesalahan sistem: {e}")

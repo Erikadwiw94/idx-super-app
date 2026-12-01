@@ -25,7 +25,7 @@ with col2:
     aksi = st.selectbox("Jenis Analisis:", ["Analisis Ticker", "Market Outlook", "Rekomendasi"])
 with col3:
     st.markdown("<br>", unsafe_allow_html=True)
-    mulai = st.button("🚀 Analisis", type="primary", use_container_width=True)
+    mulai = st.button("🚀 Analisis", type="primary", width="stretch")
 
 st.divider()
 
@@ -82,4 +82,4 @@ if mulai:
                 if not recs:
                     st.warning("Belum ada rekomendasi hari ini.")
                 else:
-                    st.dataframe(pd.DataFrame(recs), use_container_width=True)
+                    st.dataframe(pd.DataFrame(recs), width="stretch")

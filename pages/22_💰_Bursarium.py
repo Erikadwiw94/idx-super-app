@@ -41,24 +41,24 @@ if aksi == "Indeks Pasar":
     with st.spinner("Mengambil data indeks..."):
         data = fetch_api("/market/indices")
         df = extract_df(data)
-        if df == "empty": st.warning("Data kosong.")
-        elif df is not None and not df.empty: st.dataframe(df, use_container_width=True, hide_index=True)
+        if isinstance(df, str) and df == "empty": st.warning("Data kosong.")
+        elif df is not None and not df.empty: st.dataframe(df, width="stretch", hide_index=True)
         else: st.warning("Tidak ada data.")
 elif aksi in ["Top Gainer", "Top Loser"]:
     ep = "/trading/top-gainer" if aksi == "Top Gainer" else "/trading/top-loser"
     with st.spinner(f"Mengambil {aksi}..."):
         data = fetch_api(ep, params=params)
         df = extract_df(data)
-        if df == "empty": st.info(f"Tidak ada data {aksi} untuk {bulan}/{tahun}.")
-        elif df is not None and not df.empty: st.dataframe(df, use_container_width=True, hide_index=True)
+        if isinstance(df, str) and df == "empty": st.info(f"Tidak ada data {aksi} untuk {bulan}/{tahun}.")
+        elif df is not None and not df.empty: st.dataframe(df, width="stretch", hide_index=True)
         else: st.warning("Tidak ada data.")
 elif aksi == "Stock Screener":
     with st.spinner("Mengambil screener..."):
         data = fetch_api("/stock-screener")
         df = extract_df(data)
-        if df == "empty": st.warning("Data screener kosong.")
+        if isinstance(df, str) and df == "empty": st.warning("Data screener kosong.")
         elif df is not None and not df.empty:
-            st.dataframe(df, use_container_width=True, hide_index=True)
+            st.dataframe(df, width="stretch", hide_index=True)
             csv = df.to_csv(index=False).encode('utf-8')
             st.download_button("📥 Download CSV", csv, "bursarium_screener.csv", "text/csv")
         else: st.warning("Tidak ada data.")

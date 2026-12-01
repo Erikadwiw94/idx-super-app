@@ -2,59 +2,67 @@ import streamlit as st
 import feedparser
 import urllib.parse
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
+import pandas as pd
 
-st.title("📰 Sentiment AI (Berita Global & IDX)")
-st.write("Analisis sentimen berita terbaru via Google News RSS & NLP.")
-st.divider()
+st.set_page_config(page_title="News Sentiment", page_icon="📰", layout="wide")
+st.title("📰 News Sentiment Analyzer")
+st.write("Analisis sentimen berita saham terkini dari Google News.")
 
-col1, col2, col3 = st.columns([3, 2, 1.5])
-with col1:
-    ticker_input = st.text_input("Kode Saham IDX (tanpa .JK):", value="BBCA").upper()
-with col2:
-    max_berita = st.slider("Jumlah Berita:", 5, 30, 15)
-with col3:
-    st.markdown("<br>", unsafe_allow_html=True)
-    mulai = st.button("🔍 Analisis", type="primary", use_container_width=True)
+ticker = st.text_input("Kode Saham (tanpa .JK):", value="BBCA").upper()
 
-st.divider()
+@st.cache_data(ttl=600)
+def get_news(t):
+    q = urllib.parse.quote(f"{t} Indonesia stock IDX")
+    feed = feedparser.parse(f"https://news.google.com/rss/search?q={q}&hl=id-ID&gl=ID&ceid=ID:id")
+    return feed.entries
 
-if mulai:
-    query = urllib.parse.quote(f"{ticker_input} Indonesia stock IDX")
-    rss_url = f"https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en"
-    
-    with st.spinner(f"Mencari berita {ticker_input}..."):
+if st.button("🔍 Ambil Berita & Analisis", type="primary"):
+    with st.spinner("Mengambil berita..."):
+        entries = get_news(ticker)
+        if not entries:
+            st.warning("Tidak ada berita ditemukan untuk saham ini.")
+            st.stop()
+
         analyzer = SentimentIntensityAnalyzer()
-        feed = feedparser.parse(rss_url)
-        berita = feed.entries[:max_berita]
-        
-        if not berita:
-            st.warning(f"Tidak ada berita ditemukan untuk {ticker_input}.")
+        data = []
+        total_score = 0
+        for entry in entries[:15]:
+            title = entry.title
+            score = analyzer.polarity_scores(title)
+            compound = score['compound']
+            total_score += compound
+
+            if compound >= 0.05:
+                sentimen = "🟢 Positif"
+            elif compound <= -0.05:
+                sentimen = "🔴 Negatif"
+            else:
+                sentimen = "⚪ Netral"
+
+            data.append({
+                "Judul Berita": title,
+                "Sentimen": sentimen,
+                "Skor": f"{compound:.2f}",
+                "Link": entry.link
+            })
+
+        avg_score = total_score / len(entries[:15])
+        if avg_score >= 0.05:
+            overall = "🟢 **POSITIF** (Berita cenderung mendukung kenaikan harga)"
+        elif avg_score <= -0.05:
+            overall = "🔴 **NEGATIF** (Berita cenderung menekan harga)"
         else:
-            st.success(f"✅ Ditemukan {len(berita)} berita")
-            
-            total, valid = 0, 0
-            for item in berita:
-                judul = item.title
-                penerbit = item.source.title if hasattr(item, 'source') else "Google News"
-                link = item.link
-                
-                skor = analyzer.polarity_scores(judul)
-                compound = skor['compound']
-                total += compound; valid += 1
-                
-                if compound >= 0.05: label = "🟢 POSITIF"
-                elif compound <= -0.05: label = "🔴 NEGATIF"
-                else: label = "⚪ NETRAL"
-                
-                with st.expander(f"{label} | {judul}"):
-                    st.write(f"**Penerbit:** {penerbit}")
-                    st.write(f"**Skor:** {compound:.3f}")
-                    st.markdown(f"[Baca berita]({link})")
-            
-            st.divider()
-            st.subheader("📊 Kesimpulan Pasar")
-            if valid > 0:
-                avg = total / valid
-                if avg >= 0.1: st.success(f"**POSITIF** (Skor: {avg:.2f})")
-                elif avg <= -0.1: st.error(f"**NEGATIF** (Skor: {avg:.2f})")
-                else: st.info(f"**NETRAL** (Skor: {avg:.2f})")
+            overall = "⚪ **NETRAL** (Berita seimbang)"
+
+        st.subheader("📊 Kesimpulan Sentimen Keseluruhan")
+        st.markdown(overall)
+        st.metric("Rata-rata Skor Sentimen", f"{avg_score:.3f}")
+
+        st.divider()
+        st.subheader("📋 Detail Berita")
+        df = pd.DataFrame(data)
+        st.dataframe(df, width="stretch", hide_index=True)
+
+        with st.expander("Lihat Link Berita"):
+            for item in data:
+                st.markdown(f"- [{item['Judul Berita']}]({item['Link']})")

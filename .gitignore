@@ -1,23 +1,49 @@
-# Virtual Environment
+# === ENVIRONMENT & VIRTUAL ENV ===
 venv/
+.venv/
 env/
-
-# Python Cache
-__pycache__/
-*.pyc
-*.pyo
-
-# Database & Logs
-*.db
-*.sqlite3
-*.log
-
-# Environment Variables (API Keys)
 .env
+.env.*
 
-# Streamlit
+# === PYTHON CACHE ===
+__pycache__/
+*.py[cod]
+*.so
+build/
+dist/
+*.egg-info/
+
+# === STREAMLIT ===
 .streamlit/secrets.toml
 
-# OS Files
+# === LOGS & DATA ===
+*.log
+logs/
+nohup.out
+scan_results.json
+tunnel.log
+*.db
+*.sqlite
+*.xlsx
+*.xls
+*.csv
+
+# === CLOUDFLARE ===
+cloudflared
+*.deb
+
+# === IDE & OS ===
+.vscode/
+.idea/
+*.swp
 .DS_Store
 Thumbs.db
+
+# === BACKUP FILES ===
+*.bak
+*_backup.py
+*_lama.py
+
+# === SEMENTARA ===
+tmp/
+temp/

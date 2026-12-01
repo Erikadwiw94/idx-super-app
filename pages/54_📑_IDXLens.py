@@ -53,7 +53,7 @@ with col2: tahun = st.number_input("Tahun:", 2010, 2026, 2026)
 with col3: periode = st.selectbox("Periode:", ["FY", "Q1", "Q2", "Q3"])
 with col4:
     st.markdown("<br>", unsafe_allow_html=True)
-    mulai = st.button("🔬 Ekstrak", type="primary", use_container_width=True)
+    mulai = st.button("🔬 Ekstrak", type="primary", width="stretch")
 
 st.divider()
 
@@ -117,10 +117,10 @@ if mulai:
             
             with t1:
                 df_b = build_df(bc, bp, ["Assets","Cash","LoansThirdParties","GovernmentBonds","Liabilities","CurrentAccountsThirdParties","SavingsThirdParties","TimeDepositsThirdParties","Equity","CommonStocks","UnappropriatedRetainedEarnings"])
-                st.dataframe(df_b, use_container_width=True, hide_index=True)
+                st.dataframe(df_b, width="stretch", hide_index=True)
             with t2:
                 df_i = build_df(ic, ip, ["InterestIncome","InterestExpenses","ProfitFromOperation","ProfitLossBeforeIncomeTax","TaxBenefitExpenses","ProfitLoss","BasicEarningsLossPerShareFromContinuingOperations"])
-                st.dataframe(df_i, use_container_width=True, hide_index=True)
+                st.dataframe(df_i, width="stretch", hide_index=True)
             
             st.download_button("📥 Download JSON Lengkap", out[js:je], f"{ticker}_{tahun}_xbrl.json", "application/json")
             

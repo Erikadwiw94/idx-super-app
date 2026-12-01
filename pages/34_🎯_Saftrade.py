@@ -1,46 +1,103 @@
 import streamlit as st
-import subprocess
 import os
+import time
+import subprocess
+import pandas as pd
+import ast
 
-st.title("🎯 Saftrade (AI Trading Bot)")
-st.write("Engine dari proyek `Saftrade` — analisis teknikal + AI + notifikasi Telegram.")
+st.set_page_config(page_title="Saftrade Bot", page_icon="🎯", layout="wide")
+
+st.title("🎯 Saftrade - AI Trading Bot")
+st.write("Monitor sinyal trading dan log aktivitas bot di latar belakang.")
 st.divider()
 
+LOG_FILE = "/home/server/Saftrade/app.log"
 SAFTRADE_DIR = "/home/server/Saftrade"
-SAFTRADE_BIN = f"{SAFTRADE_DIR}/venv/bin/python"
+SIGNALS_FILE = "/home/server/Saftrade/signals.csv"
 
-col1, col2, col3 = st.columns([2, 2, 1.5])
+# --- TOMBOL KONTROL ---
+col1, col2, col3 = st.columns(3)
 with col1:
-    st.info("💡 **Info:** Bot ini memindai watchlist `config/watchlist.py` dan menjalankan analisis AI untuk semua ticker di dalamnya.")
-with col2:
-    st.info("⚠️ **Catatan:** Agar notifikasi Telegram & AI (DeepSeek) berfungsi, isi API Key di `.env` folder Saftrade.")
-with col3:
-    st.markdown("<br>", unsafe_allow_html=True)
-    mulai = st.button("🚀 Jalankan Bot", type="primary", use_container_width=True)
-
-st.divider()
-
-if mulai:
-    with st.spinner("Bot sedang menganalisis watchlist... (1-3 menit)"):
+    if st.button("▶️ Jalankan Bot (Manual)", type="primary"):
         try:
-            r = subprocess.run([SAFTRADE_BIN, "main.py"], cwd=SAFTRADE_DIR, capture_output=True, text=True, timeout=300)
-            st.success("✅ Eksekusi Selesai!")
-            st.code(r.stdout if r.stdout else "(kosong)", language="text")
-            if r.stderr: st.warning(f"STDERR: {r.stderr}")
-            
-            log_path = os.path.join(SAFTRADE_DIR, "app.log")
-            if os.path.exists(log_path):
-                with st.expander("📝 Log Terakhir (20 baris)"):
-                    with open(log_path) as f:
-                        st.code("".join(f.readlines()[-20:]))
-        except subprocess.TimeoutExpired:
-            st.error("❌ Timeout!")
+            subprocess.Popen(
+                ["nohup", "venv/bin/python", "main.py"],
+                cwd=SAFTRADE_DIR,
+                stdout=open(LOG_FILE, "a"),
+                stderr=subprocess.STDOUT,
+                preexec_fn=os.setpgrp
+            )
+            st.success("Bot berhasil dijalankan di background!")
         except Exception as e:
-            st.error(f"❌ Error: {e}")
+            st.error(f"Gagal menjalankan bot: {e}")
 
-# Tampilkan Watchlist
+with col2:
+    if st.button("🗑️ Bersihkan Log"):
+        try:
+            open(LOG_FILE, "w").close()
+            st.success("Log berhasil dibersihkan.")
+        except Exception as e:
+            st.error(f"Gagal membersihkan log: {e}")
+
+with col3:
+    auto_refresh = st.checkbox("Auto-Refresh Log (5 detik)", value=False)
+
 st.divider()
-st.subheader("📋 Watchlist Saat Ini")
-wl_path = os.path.join(SAFTRADE_DIR, "config", "watchlist.py")
-if os.path.exists(wl_path):
-    with open(wl_path) as f: st.code(f.read(), language="python")
+
+# --- TABEL SINYAL (DIPERBAIKI) ---
+st.subheader("📊 Hasil Sinyal Trading (signals.csv)")
+if os.path.exists(SIGNALS_FILE):
+    try:
+        df = pd.read_csv(SIGNALS_FILE)
+        
+        # Fungsi untuk merapikan JSON di signal_type
+        def parse_signal(sig_str):
+            try:
+                sig_dict = ast.literal_eval(sig_str)
+                active_signals = [k.replace('_', ' ').title() for k, v in sig_dict.items() if v is True]
+                return ", ".join(active_signals) if active_signals else "No Signal"
+            except:
+                return sig_str
+
+        if 'signal_type' in df.columns:
+            df['signal_type'] = df['signal_type'].apply(parse_signal)
+            
+        # Rename kolom agar lebih rapi
+        df = df.rename(columns={
+            'date': 'Tanggal',
+            'ticker': 'Saham',
+            'close': 'Harga',
+            'signal_type': 'Sinyal',
+            'ai_valid': 'Validasi AI',
+            'entry': 'Entry',
+            'sl': 'Stop Loss',
+            'tp': 'Take Profit'
+        })
+        
+        st.dataframe(df, width="stretch", hide_index=True)
+    except Exception as e:
+        st.warning(f"Gagal membaca file signals.csv: {e}")
+else:
+    st.info("Belum ada sinyal yang tercatat di signals.csv.")
+    
+st.divider()
+
+# --- LOG AKTIVITAS ---
+st.subheader("📜 Log Aktivitas Bot")
+if os.path.exists(LOG_FILE):
+    with open(LOG_FILE, "r", encoding="utf-8") as f:
+        log_content = f.read()
+    
+    lines = log_content.strip().split('\n')
+    display_log = '\n'.join(lines[-50:]) if len(lines) > 50 else log_content
+    
+    if display_log.strip():
+        st.code(display_log, language="log")
+    else:
+        st.info("Log masih kosong.")
+else:
+    st.warning(f"File log belum dibuat di {LOG_FILE}.")
+
+if auto_refresh:
+    time.sleep(5)
+    st.rerun()

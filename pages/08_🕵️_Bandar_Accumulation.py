@@ -1,243 +1,153 @@
 import streamlit as st
+import yfinance as yf
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
-from pathlib import Path
-import os
+from plotly.subplots import make_subplots
+from curl_cffi import requests as curl_requests
+from datetime import date, timedelta
 
-st.title("🕵️ Bandar Accumulation Score (7 Hari)")
-st.write("Analisis akumulasi/distribusi bandar berdasarkan data IDX 7 hari terakhir.")
+st.title("🕵️ Bandar Accumulation (Live)")
+st.write("Analisis akumulasi/distribusi bandar berdasarkan data harga dan volume (OBV).")
 st.divider()
 
-DATA_DIR = Path("/home/server/smart-money-idx/Data")
+# --- PANEL PARAMETER ---
+col1, col2 = st.columns([1, 2])
+with col1:
+    ticker_input = st.text_input("Kode Saham (tanpa .JK):", value="BBCA").upper()
 
-# ============================================================
-# FUNGSI ANALISIS
-# ============================================================
-def robust_zscore(series):
-    median = series.median()
-    q1 = series.quantile(0.25)
-    q3 = series.quantile(0.75)
-    iqr = q3 - q1
-    if iqr == 0:
-        return pd.Series(0, index=series.index)
-    return (series - median) / iqr
-
-@st.cache_data(ttl=3600)
-def load_and_analyze():
-    files = sorted(DATA_DIR.glob("*.xlsx"))
-    if not files:
-        return None, "Tidak ada file Excel di folder Data/"
+with col2:
+    default_start = date.today() - timedelta(days=180)
+    default_end = date.today()
     
-    # Load semua
-    dfs = []
-    for f in files:
-        temp = pd.read_excel(f)
-        temp["source"] = f.stem
-        dfs.append(temp)
-    
-    df = pd.concat(dfs, ignore_index=True)
-    
-    # Parse tanggal
-    if "Tanggal Perdagangan Terakhir" in df.columns:
-        df["Tanggal Perdagangan Terakhir"] = pd.to_datetime(
-            df["Tanggal Perdagangan Terakhir"], format="%d %b %Y", errors="coerce"
-        )
-        df = df.sort_values(["Kode Saham", "Tanggal Perdagangan Terakhir"]).reset_index(drop=True)
-    
-    # Drop kolom tidak perlu
-    drop_cols = [c for c in ["No", "Remarks"] if c in df.columns]
-    df = df.drop(columns=drop_cols)
-    
-    # === FEATURE ENGINEERING ===
-    df["return_close"] = df.groupby("Kode Saham")["Penutupan"].pct_change()
-    df["range_harian"] = df["Tertinggi"] - df["Terendah"]
-    df["gap_open"] = df["Open Price"] - df["Sebelumnya"]
-    df["log_volume"] = np.log1p(df["Volume"])
-    df["log_value"] = np.log1p(df["Nilai"])
-    df["volume_change"] = df.groupby("Kode Saham")["Volume"].pct_change()
-    
-    df["foreign_net"] = df["Foreign Buy"] - df["Foreign Sell"]
-    df["foreign_ratio"] = np.where(df["Volume"] > 0, df["foreign_net"] / df["Volume"], 0)
-    df["bid_offer_imbalance"] = np.where(
-        (df["Bid Volume"] + df["Offer Volume"]) > 0,
-        (df["Bid Volume"] - df["Offer Volume"]) / (df["Bid Volume"] + df["Offer Volume"]),
-        0
-    )
-    df["volatility_proxy"] = np.where(df["Penutupan"] > 0, df["range_harian"] / df["Penutupan"], 0)
-    
-    df["foreign_net_3d"] = df.groupby("Kode Saham")["foreign_net"].rolling(window=3, min_periods=1).sum().reset_index(level=0, drop=True)
-    df["volume_ma3"] = df.groupby("Kode Saham")["Volume"].rolling(window=3, min_periods=1).mean().reset_index(level=0, drop=True)
-    df["volume_spike"] = (df["Volume"] > 1.5 * df["volume_ma3"]).astype(int)
-    
-    # === Z-SCORES ===
-    df["z_foreign_net_3d"] = robust_zscore(df["foreign_net_3d"])
-    df["z_foreign_ratio"] = robust_zscore(df["foreign_ratio"])
-    df["z_bid_offer"] = robust_zscore(df["bid_offer_imbalance"])
-    df["z_return"] = robust_zscore(df["return_close"].fillna(0))
-    
-    # === BANDAR SCORE ===
-    df["bandar_score"] = (
-        0.35 * df["z_foreign_net_3d"] +
-        0.20 * df["z_foreign_ratio"] +
-        0.20 * df["z_bid_offer"] +
-        0.15 * df["volume_spike"] +
-        0.10 * df["z_return"]
+    date_range = st.date_input(
+        "Pilih Rentang Periode:",
+        value=(default_start, default_end),
+        max_value=date.today()
     )
     
-    # === AGGREGATE PER SAHAM ===
-    score_7d = df.groupby("Kode Saham").agg(
-        avg_bandar_score=("bandar_score", "mean"),
-        sum_bandar_score=("bandar_score", "sum"),
-        total_foreign_net=("foreign_net", "sum"),
-        freq_volume_spike=("volume_spike", "sum"),
-        avg_return=("return_close", "mean"),
-        last_close=("Penutupan", "last"),
-        avg_volume=("Volume", "mean"),
-    ).sort_values("sum_bandar_score", ascending=False).reset_index()
-    
-    return df, score_7d, len(files)
+    if len(date_range) == 2:
+        start_date, end_date = date_range
+    else:
+        start_date, end_date = default_start, default_end
+        st.warning("Silakan pilih tanggal mulai dan tanggal selesai.")
 
-# ============================================================
-# ANALISIS
-# ============================================================
-with st.spinner("Memuat & menganalisis 7 file Excel..."):
-    result = load_and_analyze()
+st.divider()
 
-if result[0] is None:
-    st.error(result[1])
+# --- PARAMETER SINYAL ---
+st.markdown("⚙️ **Parameter Sinyal**")
+c1, c2 = st.columns(2)
+with c1:
+    vol_multiplier = st.slider("Volume Spike Multiplier (× rata-rata)", min_value=1.0, max_value=3.0, value=1.5, step=0.1)
+with c2:
+    ma_period = st.number_input("Periode MA Volume", min_value=5, max_value=50, value=20)
+
+st.divider()
+
+@st.cache_data(ttl=300)
+def get_data(t, start_str, end_str):
+    try:
+        session = curl_requests.Session(impersonate="chrome")
+        df = pd.DataFrame()
+        
+        # Metode 1: yf.download
+        try:
+            df = yf.download(f"{t}.JK", start=start_str, end=end_str, interval="1d", progress=False, threads=False, session=session)
+        except:
+            pass
+            
+        # Metode 2: Ticker().history()
+        if df.empty:
+            try:
+                ticker = yf.Ticker(f"{t}.JK", session=session)
+                df = ticker.history(start=start_str, end=end_str, interval="1d", timeout=20)
+            except:
+                pass
+                
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+            
+        return df
+    except Exception as e:
+        return pd.DataFrame()
+
+if start_date >= end_date:
+    st.error("Tanggal mulai harus lebih awal dari tanggal selesai.")
     st.stop()
 
-df, score_7d, n_files = result
+start_str = start_date.strftime('%Y-%m-%d')
+end_str = end_date.strftime('%Y-%m-%d')
 
-st.success(f"✅ Analisis selesai: {len(score_7d)} saham dari {n_files} file Excel")
+with st.spinner(f"Menganalisis {ticker_input} dari {start_str} s/d {end_str}..."):
+    df = get_data(ticker_input, start_str, end_str)
 
-# ============================================================
-# METRIK RINGKASAN
-# ============================================================
-threshold_top = score_7d["sum_bandar_score"].quantile(0.90)
-threshold_bot = score_7d["sum_bandar_score"].quantile(0.10)
+    if df.empty:
+        st.error("❌ Tidak ada data yang berhasil ditarik dari Yahoo Finance. Coba rentang tanggal yang lebih pendek atau cek koneksi.")
+        st.stop()
 
-top_accumulation = score_7d[score_7d["sum_bandar_score"] >= threshold_top]
-top_distribution = score_7d[score_7d["sum_bandar_score"] <= threshold_bot]
-
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Total Saham", len(score_7d))
-c2.metric("🟢 Top Akumulasi (Top 10%)", len(top_accumulation))
-c3.metric("🔴 Top Distribusi (Bot 10%)", len(top_distribution))
-c4.metric("Data Range", f"{df['Tanggal Perdagangan Terakhir'].min().strftime('%d %b')} – {df['Tanggal Perdagangan Terakhir'].max().strftime('%d %b')}")
-
-st.divider()
-
-# ============================================================
-# TABEL TOP AKUMULASI & DISTRIBUSI
-# ============================================================
-t1, t2, t3 = st.tabs(["🟢 Top 20 Akumulasi", "🔴 Top 20 Distribusi", "📋 Semua Saham"])
-
-def render_table(df_sub):
-    out = df_sub.copy()
-    out["avg_bandar_score"] = out["avg_bandar_score"].round(3)
-    out["sum_bandar_score"] = out["sum_bandar_score"].round(3)
-    out["total_foreign_net"] = (out["total_foreign_net"] / 1e9).round(2).astype(str) + " M"
-    out["avg_return"] = (out["avg_return"] * 100).round(2).astype(str) + "%"
-    out["last_close"] = out["last_close"].apply(lambda x: f"Rp {x:,.0f}")
-    out["avg_volume"] = (out["avg_volume"] / 1e6).round(2).astype(str) + " Jt"
-    out.columns = ["Ticker", "Avg Score", "Sum Score", "Foreign Net", "Vol Spike", "Avg Return", "Harga", "Avg Vol"]
-    return out
-
-with t1:
-    st.markdown("#### 20 Saham dengan Skor Akumulasi Tertinggi")
-    st.caption("Indikasi bandar sedang mengumpulkan saham (akumulasi).")
-    st.dataframe(render_table(top_accumulation.head(20)), use_container_width=True, hide_index=True)
-
-with t2:
-    st.markdown("#### 20 Saham dengan Skor Distribusi Tertinggi")
-    st.caption("Indikasi bandar sedang melepas saham (distribusi).")
-    st.dataframe(render_table(top_distribution.head(20)), use_container_width=True, hide_index=True)
-
-with t3:
-    st.markdown("#### Semua Saham (urut skor akumulasi)")
-    st.dataframe(render_table(score_7d), use_container_width=True, hide_index=True)
-    csv = score_7d.to_csv(index=False).encode("utf-8")
-    st.download_button("📥 Download CSV", csv, "bandar_accumulation_score_7d.csv", "text/csv")
-
-st.divider()
-
-# ============================================================
-# GRAFIK TOP 15 AKUMULASI & DISTRIBUSI
-# ============================================================
-st.subheader("📊 Visualisasi Skor Akumulasi vs Distribusi")
-
-col_a, col_b = st.columns(2)
-
-with col_a:
-    fig1 = go.Figure(go.Bar(
-        x=top_accumulation.head(15)["Kode Saham"],
-        y=top_accumulation.head(15)["sum_bandar_score"],
-        marker_color="#00c853",
-        text=top_accumulation.head(15)["sum_bandar_score"].round(2),
-        textposition="outside",
-    ))
-    fig1.update_layout(title="🟢 Top 15 Akumulasi", template="plotly_dark", height=400,
-                       xaxis_title="Saham", yaxis_title="Sum Bandar Score", showlegend=False)
-    st.plotly_chart(fig1, use_container_width=True)
-
-with col_b:
-    fig2 = go.Figure(go.Bar(
-        x=top_distribution.head(15)["Kode Saham"],
-        y=top_distribution.head(15)["sum_bandar_score"],
-        marker_color="#ff4b4b",
-        text=top_distribution.head(15)["sum_bandar_score"].round(2),
-        textposition="outside",
-    ))
-    fig2.update_layout(title="🔴 Top 15 Distribusi", template="plotly_dark", height=400,
-                       xaxis_title="Saham", yaxis_title="Sum Bandar Score", showlegend=False)
-    st.plotly_chart(fig2, use_container_width=True)
-
-# ============================================================
-# DISTRIBUSI SKOR
-# ============================================================
-st.subheader("📈 Distribusi Skor Akumulasi")
-fig3 = go.Figure(go.Histogram(x=score_7d["sum_bandar_score"], nbinsx=50, marker_color="#00c853"))
-fig3.update_layout(template="plotly_dark", height=350,
-                   xaxis_title="Sum Bandar Score", yaxis_title="Jumlah Saham")
-st.plotly_chart(fig3, use_container_width=True)
-
-# ============================================================
-# DETAIL SAHAM
-# ============================================================
-st.divider()
-st.subheader("🔍 Detail Per Saham")
-
-col_x, col_y = st.columns([2, 1.5])
-with col_x:
-    selected_ticker = st.selectbox("Pilih Saham:", score_7d["Kode Saham"].tolist())
-with col_y:
-    st.markdown("<br>", unsafe_allow_html=True)
-    show_detail = st.button("Tampilkan Detail", type="primary", use_container_width=True)
-
-if show_detail:
-    stock_df = df[df["Kode Saham"] == selected_ticker].sort_values("Tanggal Perdagangan Terakhir")
-    info = score_7d[score_7d["Kode Saham"] == selected_ticker].iloc[0]
+    # --- KALKULASI INDIKATOR ---
+    df['Vol_MA'] = df['Volume'].rolling(window=ma_period).mean()
+    df['Vol_Spike'] = df['Volume'] > (df['Vol_MA'] * vol_multiplier)
     
-    d1, d2, d3, d4 = st.columns(4)
-    d1.metric("Sum Bandar Score", f"{info['sum_bandar_score']:.2f}")
-    d2.metric("Avg Bandar Score", f"{info['avg_bandar_score']:.2f}")
-    d3.metric("Foreign Net", f"Rp {info['total_foreign_net']/1e9:.2f} M")
-    d4.metric("Vol Spike", f"{int(info['freq_volume_spike'])}x")
+    # OBV (On-Balance Volume)
+    df['OBV'] = (np.sign(df['Close'].diff()) * df['Volume']).fillna(0).cumsum()
+
+    # Deteksi Akumulasi / Distribusi
+    df['Price_Change'] = df['Close'].diff()
+    df['Status'] = "Netral"
+    df.loc[(df['Price_Change'] > 0) & (df['Vol_Spike']), 'Status'] = "Akumulasi"
+    df.loc[(df['Price_Change'] < 0) & (df['Vol_Spike']), 'Status'] = "Distribusi"
+
+    # --- RINGKASAN ---
+    total_akum = len(df[df['Status'] == "Akumulasi"])
+    total_dist = len(df[df['Status'] == "Distribusi"])
+    total_spike = len(df[df['Vol_Spike'] == True])
     
-    # Grafik harga + score per hari
-    fig4 = go.Figure()
-    fig4.add_trace(go.Scatter(x=stock_df["Tanggal Perdagangan Terakhir"], y=stock_df["Penutupan"],
-                             mode="lines+markers", name="Harga", line=dict(color="#00c853", width=2),
-                             yaxis="y1"))
-    fig4.add_trace(go.Bar(x=stock_df["Tanggal Perdagangan Terakhir"], y=stock_df["bandar_score"],
-                         name="Bandar Score", marker_color="#ff9800", yaxis="y2"))
-    fig4.update_layout(
-        template="plotly_dark", height=400,
-        title=f"{selected_ticker} — Harga & Bandar Score Harian",
-        yaxis=dict(title="Harga (Rp)"),
-        yaxis2=dict(title="Bandar Score", overlaying="y", side="right"),
-        hovermode="x unified",
-    )
-    st.plotly_chart(fig4, use_container_width=True)
+    st.subheader(f"📊 Hasil Analisis: {ticker_input}")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Hari Akumulasi 🟢", f"{total_akum} Hari")
+    c2.metric("Hari Distribusi 🔴", f"{total_dist} Hari")
+    c3.metric("Volume Spike 🚀", f"{total_spike} Kali")
+
+    st.divider()
+
+    # --- VISUALISASI (SUBPLOTS) ---
+    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, 
+                        vertical_spacing=0.05, 
+                        row_heights=[0.5, 0.25, 0.25],
+                        subplot_titles=("Harga Close", f"Volume (MA {ma_period}) & Spike", "On-Balance Volume (OBV)"))
+
+    # 1. Harga
+    fig.add_trace(go.Scatter(x=df.index, y=df['Close'], name="Harga", line=dict(color='white', width=2)), row=1, col=1)
+    
+    # Tandai Akumulasi & Distribusi di Grafik Harga
+    akum_days = df[df['Status'] == "Akumulasi"]
+    dist_days = df[df['Status'] == "Distribusi"]
+    
+    if not akum_days.empty:
+        fig.add_trace(go.Scatter(x=akum_days.index, y=akum_days['Close'] * 0.98, mode='markers', name='Akumulasi', 
+                                 marker=dict(color='lime', size=10, symbol='triangle-up')), row=1, col=1)
+    if not dist_days.empty:
+        fig.add_trace(go.Scatter(x=dist_days.index, y=dist_days['Close'] * 1.02, mode='markers', name='Distribusi', 
+                                 marker=dict(color='red', size=10, symbol='triangle-down')), row=1, col=1)
+
+    # 2. Volume
+    colors = ['red' if row['Open'] > row['Close'] else 'green' for index, row in df.iterrows()]
+    fig.add_trace(go.Bar(x=df.index, y=df['Volume'], name="Volume", marker_color=colors), row=2, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=df['Vol_MA'], name="MA Vol", line=dict(color='orange', width=1.5)), row=2, col=1)
+
+    # 3. OBV
+    fig.add_trace(go.Scatter(x=df.index, y=df['OBV'], name="OBV", line=dict(color='cyan')), row=3, col=1)
+
+    fig.update_layout(height=800, xaxis_rangeslider_visible=False, showlegend=True, margin=dict(l=20, r=20, t=40, b=20))
+    st.plotly_chart(fig, use_container_width=True)
+
+    # --- TABEL DETAIL ---
+    st.write("### 📅 Detail Sinyal (10 Hari Terakhir)")
+    display_df = df[['Close', 'Volume', 'Vol_Spike', 'OBV', 'Status']].tail(10).copy()
+    display_df.columns = ['Harga', 'Volume', 'Volume Spike?', 'OBV', 'Status Bandar']
+    display_df['Harga'] = display_df['Harga'].map('Rp {:,.0f}'.format)
+    display_df['Volume'] = display_df['Volume'].map('{:,.0f}'.format)
+    display_df['OBV'] = display_df['OBV'].map('{:,.0f}'.format)
+    
+    st.dataframe(display_df, use_container_width=True)

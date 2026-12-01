@@ -1,61 +1,55 @@
 import streamlit as st
-import sqlite3
 import pandas as pd
-import numpy as np
+import os
 
-st.title("📊 Screener Saham IDX (Full Market)")
-st.write("Analisis teknikal super cepat untuk 900+ saham menggunakan database lokal.")
+st.set_page_config(page_title="Screener", page_icon="📊", layout="wide")
+st.title("📊 Fundamental Screener (Native)")
+st.write("Filter 912 saham IDX berdasarkan metrik fundamental.")
 st.divider()
 
-# === FORM DI TENGAH ===
-col1, col2, col3, col4 = st.columns([2, 2, 2, 1.5])
+EXCEL_PATH = "/home/server/idx-fundamental-analysis/Fundamental_IDX_Full.xlsx"
+
+@st.cache_data(ttl=300)
+def load_data():
+    if os.path.exists(EXCEL_PATH):
+        try:
+            df = pd.read_excel(EXCEL_PATH)
+            for col in ['Market Cap', 'PER', 'PBV', 'ROE']:
+                df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
+            return df
+        except: return None
+    return None
+
+df = load_data()
+if df is None:
+    st.error(f"❌ File data tidak ditemukan di {EXCEL_PATH}")
+    st.info("Pastikan Anda sudah menjalankan script `bulk_fundamental_full.py`.")
+    st.stop()
+
+st.subheader("🔍 Filter Saham")
+col1, col2, col3 = st.columns(3)
 with col1:
-    hanya_bullish = st.checkbox("🟢 Hanya Bullish (Harga > MA20)")
+    sectors = ['Semua'] + sorted(df['Sektor'].dropna().unique().tolist())
+    selected_sector = st.selectbox("Sektor:", sectors)
 with col2:
-    hanya_oversold = st.checkbox("💡 Hanya Oversold (RSI < 30)")
+    max_per = st.slider("Maksimal PER:", 0.0, 100.0, 30.0, 1.0)
 with col3:
-    min_rsi = st.slider("Min RSI", 0, 100, 0)
-with col4:
-    st.markdown("<br>", unsafe_allow_html=True)
-    mulai = st.button("🚀 Mulai Scan", type="primary", use_container_width=True)
+    min_roe = st.slider("Minimal ROE:", -1.0, 1.0, 0.0, 0.05, format="%.2f")
+
+filtered_df = df.copy()
+if selected_sector != 'Semua':
+    filtered_df = filtered_df[filtered_df['Sektor'] == selected_sector]
+filtered_df = filtered_df[(filtered_df['PER'] <= max_per) & (filtered_df['PER'] > 0)]
+filtered_df = filtered_df[filtered_df['ROE'] >= min_roe]
 
 st.divider()
+st.subheader(f"📋 Hasil ({len(filtered_df)} Saham)")
 
-def hitung_rsi(series, periode=14):
-    delta = series.diff(1)
-    gain = (delta.where(delta > 0, 0)).rolling(window=periode).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(window=periode).mean()
-    rs = gain / loss
-    return 100 - (100 / (1 + rs))
+display_df = filtered_df.copy()
+display_df['Harga'] = display_df['Harga'].apply(lambda x: f"Rp {x:,.0f}" if pd.notnull(x) else "N/A")
+display_df['Market Cap'] = display_df['Market Cap'].apply(lambda x: f"Rp {x/1e12:.2f} T" if x > 0 else "N/A")
+display_df['PER'] = display_df['PER'].apply(lambda x: f"{x:.2f}" if x > 0 else "N/A")
+display_df['PBV'] = display_df['PBV'].apply(lambda x: f"{x:.2f}" if x > 0 else "N/A")
+display_df['ROE'] = display_df['ROE'].apply(lambda x: f"{x*100:.2f}%" if pd.notnull(x) else "N/A")
 
-if mulai:
-    with st.spinner("Membaca 900+ saham..."):
-        conn = sqlite3.connect('stock_data.db')
-        df_all = pd.read_sql("SELECT ticker, date, close FROM daily_prices ORDER BY ticker, date ASC", conn)
-        conn.close()
-        
-        if df_all.empty:
-            st.error("Database kosong. Jalankan `python update_all_stocks.py`.")
-            st.stop()
-        
-        hasil = []
-        for ticker, group in df_all.groupby('ticker'):
-            if len(group) < 20: continue
-            close = group['close']
-            harga = close.iloc[-1]
-            ma20 = close.rolling(20).mean().iloc[-1]
-            rsi = hitung_rsi(close).iloc[-1]
-            
-            status = "🟢 Bullish" if harga > ma20 else "🔴 Bearish"
-            if rsi > 70: status += " | ⚠️ Overbought"
-            elif rsi < 30: status += " | 💡 Oversold"
-            
-            hasil.append({"Ticker": ticker, "Harga": round(harga, 0), "MA20": round(ma20, 0), "RSI": round(rsi, 1), "Status": status})
-        
-        df_hasil = pd.DataFrame(hasil)
-        if hanya_bullish: df_hasil = df_hasil[df_hasil['Status'].str.contains("Bullish")]
-        if hanya_oversold: df_hasil = df_hasil[df_hasil['RSI'] < 30]
-        if min_rsi > 0: df_hasil = df_hasil[df_hasil['RSI'] >= min_rsi]
-        
-        st.success(f"✅ {len(df_hasil)} saham cocok dengan filter")
-        st.dataframe(df_hasil, use_container_width=True, hide_index=True)
+st.dataframe(display_df[['Ticker', 'Nama', 'Sektor', 'Harga', 'PER', 'PBV', 'ROE', 'Market Cap']], use_container_width=True, hide_index=True)
