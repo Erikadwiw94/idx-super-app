@@ -14,13 +14,13 @@ with col1:
     ticker_input = st.text_input("Kode Saham:", value="BBCA").upper()
 
 with col2:
-    default_start = date(2024, 11, 28) - timedelta(days=30)
-    default_end = date(2026, 11, 28)
+    default_start = date.today() - timedelta(days=365) - timedelta(days=30)
+    default_end = date.today()
     
     date_range = st.date_input(
         "Pilih Rentang Periode:",
         value=(default_start, default_end),
-        max_value=date(2026, 11, 28)
+        max_value=date.today()
     )
     
     if len(date_range) == 2:

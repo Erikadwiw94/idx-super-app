@@ -19,6 +19,7 @@ def get_data(t):
     df = yf.download(f"{t}.JK", period="1y", interval="1d", progress=False, threads=False, session=session)
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
+            df = df.dropna(subset=["Close"])
     return df
 
 @st.cache_data(ttl=600)
@@ -45,7 +46,7 @@ if st.button("🔍 Analisis Lengkap", type="primary"):
             st.error("Data harga tidak ditemukan. Coba lagi nanti.")
             st.stop()
 
-        close = df['Close'].squeeze()
+        close = df['Close'].dropna().squeeze()
         # Indikator Teknikal
         sma20 = close.rolling(20).mean()
         sma50 = close.rolling(50).mean()
@@ -55,7 +56,7 @@ if st.button("🔍 Analisis Lengkap", type="primary"):
         rs = gain / loss
         rsi = 100 - (100 / (1 + rs))
 
-        harga = close.iloc[-1]
+        harga = close.dropna().iloc[-1]
         rsi_val = rsi.iloc[-1] if not pd.isna(rsi.iloc[-1]) else 50
         sma20_val = sma20.iloc[-1] if not pd.isna(sma20.iloc[-1]) else harga
         sma50_val = sma50.iloc[-1] if not pd.isna(sma50.iloc[-1]) else harga

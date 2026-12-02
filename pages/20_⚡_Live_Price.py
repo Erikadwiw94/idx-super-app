@@ -33,6 +33,7 @@ def get_live_data(t):
         df = yf.download(f"{t}.JK", period="1d", interval="1m", progress=False, threads=False, session=session)
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
+            df = df.dropna(subset=["Close"])
         return df
     except Exception as e:
         return pd.DataFrame()

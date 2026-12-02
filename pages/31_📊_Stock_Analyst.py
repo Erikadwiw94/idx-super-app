@@ -95,7 +95,7 @@ if tombol:
         # Tentukan harga terakhir
         if not df.empty:
             df = df.dropna(subset=['Close'])
-            close = df['Close'].squeeze()
+            close = df['Close'].dropna().squeeze()
             latest_price = close.iloc[-1]
         else:
             latest_price = local_fund.get('Harga', 0) if local_fund else 0
@@ -184,7 +184,7 @@ if tombol:
             st.divider()
             st.subheader("📊 Grafik Pergerakan Harga")
             fig = go.Figure()
-            fig.add_trace(go.Candlestick(x=df.index, open=df['Open'], high=df['High'], low=df['Low'], close=df['Close'], name="Harga"))
+            fig.add_trace(go.Candlestick(x=df.index, open=df['Open'], high=df['High'], low=df['Low'], close=df['Close'].dropna(), name="Harga"))
             
             if mode == "Trading":
                 fig.add_trace(go.Scatter(x=df.index, y=df['SMA_20'], name="SMA 20", line=dict(color='orange', width=1.5)))

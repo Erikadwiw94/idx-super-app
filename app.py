@@ -1,3 +1,4 @@
+import utils.global_patch
 import streamlit as st
 import os
 import re

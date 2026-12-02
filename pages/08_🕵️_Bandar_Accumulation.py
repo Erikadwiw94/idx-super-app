@@ -5,8 +5,9 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from curl_cffi import requests as curl_requests
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime
 
+st.set_page_config(page_title="Bandar Accumulation", page_icon="🕵️", layout="wide")
 st.title("🕵️ Bandar Accumulation (Live)")
 st.write("Analisis akumulasi/distribusi bandar berdasarkan data harga dan volume (OBV).")
 st.divider()
@@ -31,6 +32,8 @@ with col2:
     else:
         start_date, end_date = default_start, default_end
         st.warning("Silakan pilih tanggal mulai dan tanggal selesai.")
+    
+    st.caption(f"📅 Data ditarik dari **{start_date.strftime('%d %b %Y')}** s/d **{end_date.strftime('%d %b %Y')}** (Hari ini)")
 
 st.divider()
 
@@ -50,25 +53,34 @@ def get_data(t, start_str, end_str):
         session = curl_requests.Session(impersonate="chrome")
         df = pd.DataFrame()
         
-        # Metode 1: yf.download
+        # Trik: Yahoo `end` bersifat eksklusif, tambah 1 hari
+        end_dt = datetime.strptime(end_str, "%Y-%m-%d")
+        end_inclusive = (end_dt + timedelta(days=1)).strftime("%Y-%m-%d")
+        
+        # METODE 1: Ticker().history() (lebih stabil)
         try:
-            df = yf.download(f"{t}.JK", start=start_str, end=end_str, interval="1d", progress=False, threads=False, session=session)
-        except:
+            ticker_obj = yf.Ticker(f"{t}.JK", session=session)
+            df = ticker_obj.history(start=start_str, end=end_inclusive, interval="1d", timeout=20)
+        except Exception:
             pass
-            
-        # Metode 2: Ticker().history()
+        
+        # METODE 2: Fallback yf.download
         if df.empty:
             try:
-                ticker = yf.Ticker(f"{t}.JK", session=session)
-                df = ticker.history(start=start_str, end=end_str, interval="1d", timeout=20)
-            except:
+                df = yf.download(f"{t}.JK", start=start_str, end=end_inclusive, interval="1d", progress=False, threads=False, session=session)
+            except Exception:
                 pass
-                
+        
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
+        
+        # PENTING: Buang baris NaN
+        if not df.empty:
+            df = df.dropna(subset=['Close'])
             
         return df
     except Exception as e:
+        st.error(f"Error fetching data: {e}")
         return pd.DataFrame()
 
 if start_date >= end_date:
@@ -82,8 +94,13 @@ with st.spinner(f"Menganalisis {ticker_input} dari {start_str} s/d {end_str}..."
     df = get_data(ticker_input, start_str, end_str)
 
     if df.empty:
-        st.error("❌ Tidak ada data yang berhasil ditarik dari Yahoo Finance. Coba rentang tanggal yang lebih pendek atau cek koneksi.")
+        st.error(f"❌ Tidak ada data untuk {ticker_input} pada rentang tersebut.")
+        st.info("💡 Coba: (1) Perlebar rentang tanggal, (2) Ganti saham lain, (3) Tunggu 5 menit jika Yahoo sedang rate-limit.")
         st.stop()
+    
+    # Info data terakhir
+    latest_date = df.index[-1].strftime('%d %b %Y')
+    st.success(f"✅ Data berhasil ditarik! Data terakhir: **{latest_date}** ({len(df)} baris)")
 
     # --- KALKULASI INDIKATOR ---
     df['Vol_MA'] = df['Volume'].rolling(window=ma_period).mean()
@@ -120,7 +137,6 @@ with st.spinner(f"Menganalisis {ticker_input} dari {start_str} s/d {end_str}..."
     # 1. Harga
     fig.add_trace(go.Scatter(x=df.index, y=df['Close'], name="Harga", line=dict(color='white', width=2)), row=1, col=1)
     
-    # Tandai Akumulasi & Distribusi di Grafik Harga
     akum_days = df[df['Status'] == "Akumulasi"]
     dist_days = df[df['Status'] == "Distribusi"]
     

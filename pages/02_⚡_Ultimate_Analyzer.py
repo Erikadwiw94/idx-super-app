@@ -42,47 +42,22 @@ st.divider()
 def get_stock_data(t, start_str, end_str):
     try:
         session = curl_requests.Session(impersonate="chrome")
-        start_dt = pd.to_datetime(start_str)
-        end_dt = pd.to_datetime(end_str)
-        days_diff = (end_dt - start_dt).days
-
-        # Tentukan interval: Gunakan data harian (1d) untuk rentang > 7 hari agar tidak diblokir Yahoo
-        interval = "1d"
-        if days_diff <= 7:
-            interval = "60m" # Yahoo lebih stabil dengan 60m dibanding 15m
-            
-        df = pd.DataFrame()
         
-        # --- METODE 1: Coba dengan interval yang ditentukan ---
-        try:
-            df = yf.download(f"{t}.JK", start=start_str, end=end_str, interval=interval, progress=False, threads=False, session=session)
-        except Exception:
-            pass
-
-        # --- METODE 2: Jika kosong dan interval bukan '1d', fallback ke '1d' ---
-        if df.empty and interval != "1d":
-            try:
-                df = yf.download(f"{t}.JK", start=start_str, end=end_str, interval="1d", progress=False, threads=False, session=session)
-                interval = "1d"
-            except Exception:
-                pass
-                
-        # --- METODE 3: Jika masih kosong, coba ambil dari Ticker().history() ---
+        # Metode Utama: Ticker().history() (Lebih stabil untuk rentang tanggal)
+        ticker = yf.Ticker(f"{t}.JK", session=session)
+        df = ticker.history(start=start_str, end=(datetime.strptime(end_str, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d") if isinstance(end_str, str) and end_str.count("-")==2 else end_str, interval="1d", timeout=20)
+        
+        # Fallback: Jika kosong, coba yf.download
         if df.empty:
-            try:
-                ticker = yf.Ticker(f"{t}.JK", session=session)
-                df = ticker.history(start=start_str, end=end_str, interval="1d", timeout=20)
-                interval = "1d"
-            except Exception:
-                pass
-
+            df = yf.download(f"{t}.JK", start=start_str, end=(datetime.strptime(end_str, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d") if isinstance(end_str, str) and end_str.count("-")==2 else end_str, interval="1d", progress=False, threads=False, session=session)
+            
         if isinstance(df.columns, pd.MultiIndex): 
             df.columns = df.columns.get_level_values(0)
             
-        return df, interval
+            df = df.dropna(subset=["Close"])
+        return df
     except Exception as e:
-        st.error(f"Gagal mengambil data: {e}")
-        return pd.DataFrame(), "1d"
+        return pd.DataFrame()
 
 def hitung_rsi(s, p=14):
     d = s.diff(1)
@@ -111,11 +86,11 @@ if tombol:
 
     with st.spinner(f"AI menganalisis {ticker_input} dari {start_str} s/d {end_str}..."):
         try:
-            df, interval_used = get_stock_data(ticker_input, start_str, end_str)
+            df = get_stock_data(ticker_input, start_str, end_str)
             
-            if df.empty: 
-                st.error(f"Data harga {ticker_input} tidak ditemukan pada rentang tanggal tersebut.")
-                st.info("💡 Saran: Coba pilih rentang tanggal yang lebih pendek (misal 1 bulan terakhir) atau pastikan koneksi internet stabil.")
+            if df.empty or len(df) < 2: 
+                st.error(f"Data harga {ticker_input} tidak ditemukan atau terlalu sedikit (hanya {len(df)} baris) pada rentang tanggal tersebut.")
+                st.info("💡 Saran: Pilih rentang tanggal yang lebih lebar (minimal 1 bulan) atau pastikan koneksi internet stabil.")
                 st.stop()
             
             try:
@@ -125,12 +100,18 @@ if tombol:
             except:
                 info = {}
 
-            close = df['Close'].squeeze()
+            # Pastikan menggunakan Series, bukan scalar
+            close = df['Close'].dropna()
+            if isinstance(close, pd.DataFrame):
+                close = close.iloc[:, 0]
+            
+            if len(close) < 50:
+                st.warning(f"Data historis hanya {len(close)} hari. Beberapa indikator (MA50) mungkin kurang akurat.")
             
             ma20 = close.rolling(20).mean().iloc[-1] if len(close) >= 20 else close.iloc[-1]
             ma50 = close.rolling(50).mean().iloc[-1] if len(close) >= 50 else close.iloc[-1]
             rsi = hitung_rsi(close).iloc[-1] if len(close) > 14 else 50
-            harga = close.iloc[-1]
+            harga = close.dropna().iloc[-1]
 
             s_t = 50
             if harga > ma20: s_t += 15
@@ -144,7 +125,9 @@ if tombol:
             elif 15 < pe < 25: s_f += 10
             if 0 < pb < 2: s_f += 25
 
-            vol = df['Volume'].squeeze()
+            vol = df['Volume']
+            if isinstance(vol, pd.DataFrame): vol = vol.iloc[:, 0]
+            
             obv = (np.sign(close.diff()) * vol).fillna(0).cumsum()
             slope = obv.iloc[-1] - obv.iloc[-20] if len(obv) > 20 else 0
             s_b = 50 + (30 if slope > 0 else 0) + (20 if len(close) > 1 and close.iloc[-1] > close.iloc[-2] else 0)
@@ -172,13 +155,14 @@ if tombol:
                     
                 st.write(f"**Teknikal:** {s_t}/100 | **Fundamental:** {s_f}/100")
                 st.write(f"**Bandarmology (OBV):** {s_b}/100 | **Sentimen:** {s_s:.1f}/100")
-                st.info(f"PE: {pe} | PB: {pb} | RSI: {rsi:.1f} | Interval Data: {interval_used}")
+                st.info(f"PE: {pe} | PB: {pb} | RSI: {rsi:.1f} | Baris Data: {len(df)}")
 
             st.divider()
             st.subheader(f"📈 Grafik Harga ({start_date.strftime('%d %b %Y')} - {end_date.strftime('%d %b %Y')})")
-            fig2 = go.Figure(data=[go.Candlestick(x=df.index, open=df['Open'].squeeze(), high=df['High'].squeeze(), low=df['Low'].squeeze(), close=close)])
+            fig2 = go.Figure(data=[go.Candlestick(x=df.index, open=df['Open'], high=df['High'], low=df['Low'], close=close)])
             fig2.update_layout(xaxis_rangeslider_visible=False, height=500)
             st.plotly_chart(fig2, use_container_width=True)
 
         except Exception as e:
             st.error(f"Terjadi kesalahan sistem: {e}")
+            st.info("Jika error berlanjut, coba refresh halaman atau ganti rentang tanggal.")
