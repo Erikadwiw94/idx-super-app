@@ -1,83 +1,201 @@
 import streamlit as st
-import yfinance as yf
 import pandas as pd
+import numpy as np
 import plotly.graph_objects as go
-from datetime import datetime
+import plotly.express as px
+from datetime import date, timedelta, datetime
+import requests
 
-st.title("📈 Multi-Stock Analysis (idx-stock-analysis)")
-st.write("Analisis komparatif multi-saham, korelasi, dan visualisasi.")
+st.set_page_config(page_title="Multi-Stock Analysis", page_icon="📈", layout="wide")
+st.title("📈 Multi-Stock Analysis")
+st.write("Analisis komparatif multi-saham, korelasi, dan visualisasi (Yahoo Chart API langsung).")
 st.divider()
 
-# Form tengah
-col1, col2, col3, col4 = st.columns([3, 1.5, 1.5, 1.5])
+# --- PANEL PARAMETER ---
+col1, col2, col3 = st.columns([2, 1, 1])
 with col1:
-    tickers_input = st.text_area("Daftar Saham (pisahkan dengan koma):", value="BBCA, TLKM, ASII", height=68)
+    tickers_input = st.text_input("Daftar Saham (pisahkan dengan koma):", value="BBCA, TLKM, ASII").upper()
 with col2:
-    start_date = st.date_input("Tanggal Mulai:", datetime(2023, 1, 1))
+    start_date = st.date_input("Tanggal Mulai:", value=date.today() - timedelta(days=365))
 with col3:
-    end_date = st.date_input("Tanggal Akhir:", datetime.now())
-with col4:
-    st.markdown("<br>", unsafe_allow_html=True)
-    mulai = st.button("Analisis Sekarang", type="primary", width="stretch")
+    end_date = st.date_input("Tanggal Akhir:", value=date.today())
 
 st.divider()
 
-if mulai:
-    tickers_list = [t.strip().upper() + ".JK" for t in tickers_input.split(",") if t.strip()]
-    if not tickers_list:
-        st.warning("Masukkan minimal satu kode saham.")
-        st.stop()
+@st.cache_data(ttl=300)
+def fetch_yahoo_chart(ticker, start_dt, end_dt):
+    """Ambil data dari Yahoo Chart API langsung (tanpa yfinance)."""
+    start_ts = int(datetime.combine(start_dt, datetime.min.time()).timestamp())
+    end_ts = int(datetime.combine(end_dt, datetime.min.time()).timestamp()) + 86400
     
-    with st.spinner(f"Mengunduh data {len(tickers_list)} saham..."):
+    endpoints = [
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}.JK?period1={start_ts}&period2={end_ts}&interval=1d",
+        f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker}.JK?period1={start_ts}&period2={end_ts}&interval=1d",
+    ]
+    
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "application/json",
+    }
+    
+    for url in endpoints:
         try:
-            all_data = yf.download(tickers_list, start=start_date, end=end_date)
-            if all_data.empty:
-                st.error("Data tidak ditemukan."); st.stop()
+            r = requests.get(url, headers=headers, timeout=15)
+            if r.status_code != 200:
+                continue
+            data = r.json()
+            if "chart" not in data or "result" not in data["chart"] or not data["chart"]["result"]:
+                continue
             
-            close_data = all_data['Close'] if isinstance(all_data.columns, pd.MultiIndex) else all_data[['Close']]
-            if not isinstance(all_data.columns, pd.MultiIndex):
-                close_data.columns = tickers_list
+            result = data["chart"]["result"][0]
+            timestamps = result.get("timestamp", [])
+            quotes = result.get("indicators", {}).get("quote", [{}])[0]
             
-            st.success(f"✅ Data berhasil diunduh ({start_date} s/d {end_date})")
+            if not timestamps or not quotes.get("close"):
+                continue
             
-            # 1. Grafik Normalisasi
-            st.subheader("📈 Perbandingan Harga (Normalisasi 100)")
-            norm = (close_data / close_data.iloc[0]) * 100
-            fig1 = go.Figure()
-            for t in norm.columns:
-                fig1.add_trace(go.Scatter(x=norm.index, y=norm[t], mode='lines', name=t.replace('.JK','')))
-            fig1.update_layout(height=500, template="plotly_dark", hovermode="x unified")
-            st.plotly_chart(fig1, width="stretch")
+            df = pd.DataFrame({
+                "Open": quotes.get("open"),
+                "High": quotes.get("high"),
+                "Low": quotes.get("low"),
+                "Close": quotes.get("close"),
+                "Volume": quotes.get("volume"),
+            }, index=pd.to_datetime(timestamps, unit="s"))
             
-            # 2. Statistik
-            st.subheader("📋 Ringkasan Statistik")
-            stats = pd.DataFrame({
-                "Harga Terakhir": close_data.iloc[-1],
-                "Tertinggi": close_data.max(),
-                "Terendah": close_data.min(),
-                "Return Total (%)": ((close_data.iloc[-1] / close_data.iloc[0]) - 1) * 100,
-                "Volatilitas (%)": close_data.pct_change().std() * 100,
+            df = df.dropna(subset=['Close'])
+            if len(df) > 0:
+                return df
+        except Exception:
+            continue
+    
+    return pd.DataFrame()
+
+if st.button("🔍 Analisis Multi-Saham", type="primary"):
+    if start_date >= end_date:
+        st.error("Tanggal mulai harus lebih awal dari tanggal selesai.")
+        st.stop()
+
+    tickers = [t.strip() for t in tickers_input.split(",") if t.strip()]
+    if not tickers:
+        st.error("Masukkan minimal 1 kode saham.")
+        st.stop()
+
+    with st.spinner(f"Mengunduh data {len(tickers)} saham..."):
+        data_dict = {}
+        failed = []
+        
+        progress = st.progress(0)
+        for i, t in enumerate(tickers):
+            progress.progress((i + 1) / len(tickers))
+            df = fetch_yahoo_chart(t, start_date, end_date)
+            if not df.empty:
+                data_dict[t] = df
+            else:
+                failed.append(t)
+        progress.empty()
+        
+        if not data_dict:
+            st.error("❌ Tidak ada data yang berhasil diunduh untuk semua saham.")
+            st.warning("**Penyebab:** IP server Anda kemungkinan sedang di-rate-limit Yahoo Finance.")
+            st.info("""
+            **Solusi:**
+            1. Tunggu 10-30 menit, lalu coba lagi.
+            2. Coba dengan saham likuid: `BBCA, BBRI, BMRI`.
+            3. Gunakan halaman **📊 Fundamental UI** (data Excel lokal) atau **🚀 Potential Gainers**.
+            """)
+            st.stop()
+        
+        if failed:
+            st.warning(f"⚠️ Gagal mengunduh: {', '.join(failed)}")
+        
+        st.success(f"✅ Berhasil mengunduh {len(data_dict)} saham. Data terakhir: **{list(data_dict.values())[0].index[-1].strftime('%d %b %Y')}**")
+
+        # --- 1. PERBANDINGAN HARGA (NORMALIZED) ---
+        st.subheader("📊 Perbandingan Harga (Normalized ke 100)")
+        fig = go.Figure()
+        colors = px.colors.qualitative.Set1
+        
+        for i, (t, df) in enumerate(data_dict.items()):
+            normalized = (df['Close'] / df['Close'].iloc[0]) * 100
+            fig.add_trace(go.Scatter(
+                x=df.index, y=normalized, name=t,
+                line=dict(color=colors[i % len(colors)], width=2)
+            ))
+        
+        fig.update_layout(height=400, xaxis_title="Tanggal", yaxis_title="Index (Awal=100)", 
+                          margin=dict(l=20, r=20, t=20, b=20), hovermode='x unified')
+        st.plotly_chart(fig, use_container_width=True)
+
+        # --- 2. RETURN COMPARISON ---
+        st.subheader("💰 Perbandingan Return")
+        returns = []
+        for t, df in data_dict.items():
+            total_return = ((df['Close'].iloc[-1] - df['Close'].iloc[0]) / df['Close'].iloc[0]) * 100
+            # Volatilitas (std of daily returns, annualized)
+            daily_ret = df['Close'].pct_change().dropna()
+            volatility = daily_ret.std() * np.sqrt(252) * 100
+            max_dd = ((df['Close'] / df['Close'].cummax()) - 1).min() * 100
+            
+            returns.append({
+                "Ticker": t,
+                "Harga Awal": df['Close'].iloc[0],
+                "Harga Akhir": df['Close'].iloc[-1],
+                "Total Return (%)": total_return,
+                "Volatilitas (%)": volatility,
+                "Max Drawdown (%)": max_dd,
             })
-            st.dataframe(stats.style.format("{:.2f}"), width="stretch")
+        
+        df_returns = pd.DataFrame(returns).sort_values("Total Return (%)", ascending=False)
+        
+        def color_return(val):
+            if isinstance(val, (int, float)):
+                return f'color: {"#10b981" if val > 0 else "#ef4444"}; font-weight: bold;'
+            return ''
+        
+        st.dataframe(
+            df_returns.style
+                .format({"Harga Awal": "Rp {:,.0f}", "Harga Akhir": "Rp {:,.0f}", 
+                         "Total Return (%)": "{:+.2f}%", "Volatilitas (%)": "{:.2f}%", "Max Drawdown (%)": "{:.2f}%"})
+                .map(color_return, subset=["Total Return (%)", "Max Drawdown (%)"]),
+            use_container_width=True, hide_index=True
+        )
+
+        # --- 3. KORELASI ---
+        if len(data_dict) >= 2:
+            st.subheader("🔗 Korelasi antar Saham")
             
-            # 3. Korelasi
-            st.subheader("🔗 Matriks Korelasi")
-            ret = close_data.pct_change().dropna()
-            corr = ret.corr()
-            fig2 = go.Figure(data=go.Heatmap(z=corr.values,
-                x=[c.replace('.JK','') for c in corr.columns],
-                y=[i.replace('.JK','') for i in corr.index],
-                colorscale='RdBu', zmin=-1, zmax=1,
-                text=corr.round(2).values, texttemplate="%{text}", textfont={"size": 14}))
-            fig2.update_layout(height=400)
-            st.plotly_chart(fig2, width="stretch")
+            # Gabungkan semua Close
+            combined = pd.DataFrame({t: df['Close'] for t, df in data_dict.items()})
+            combined = combined.dropna()
+            corr_matrix = combined.pct_change().dropna().corr()
             
-            # 4. Candlestick
-            t_name = tickers_list[0].replace('.JK','')
-            st.subheader(f"🕯️ Candlestick: {t_name}")
-            td = all_data.xs(tickers_list[0], axis=1, level=1) if isinstance(all_data.columns, pd.MultiIndex) else all_data
-            fig3 = go.Figure(data=[go.Candlestick(x=td.index, open=td['Open'], high=td['High'], low=td['Low'], close=td['Close'], name=t_name)])
-            fig3.update_layout(height=500, template="plotly_dark", xaxis_rangeslider_visible=False)
-            st.plotly_chart(fig3, width="stretch")
-        except Exception as e:
-            st.error(f"Error: {e}")
+            fig_corr = px.imshow(
+                corr_matrix, text_auto=".2f", aspect="auto",
+                color_continuous_scale="RdYlGn", zmin=-1, zmax=1,
+                labels=dict(color="Korelasi")
+            )
+            fig_corr.update_layout(height=400, margin=dict(l=20, r=20, t=20, b=20))
+            st.plotly_chart(fig_corr, use_container_width=True)
+            
+            st.caption("💡 **Tips:** Korelasi mendekati +1 = bergerak searah. Mendekati -1 = berlawanan. Mendekati 0 = tidak berhubungan.")
+
+        # --- 4. GRAFIK CANDLESTICK MASING-MASING ---
+        st.subheader("📉 Grafik Individual (5 Hari Terakhir)")
+        for t, df in data_dict.items():
+            with st.expander(f"📊 {t} — Data 5 Hari Terakhir"):
+                c1, c2 = st.columns([2, 1])
+                with c1:
+                    fig_ind = go.Figure(data=[go.Candlestick(
+                        x=df.index[-30:], open=df['Open'].tail(30), high=df['High'].tail(30),
+                        low=df['Low'].tail(30), close=df['Close'].tail(30), name=t
+                    )])
+                    fig_ind.update_layout(height=300, xaxis_rangeslider_visible=False, margin=dict(l=20, r=20, t=20, b=20))
+                    st.plotly_chart(fig_ind, use_container_width=True)
+                with c2:
+                    st.dataframe(
+                        df[['Open', 'High', 'Low', 'Close', 'Volume']].tail(5).style.format({
+                            "Open": "Rp {:,.0f}", "High": "Rp {:,.0f}", "Low": "Rp {:,.0f}",
+                            "Close": "Rp {:,.0f}", "Volume": "{:,.0f}"
+                        }),
+                        use_container_width=True
+                    )

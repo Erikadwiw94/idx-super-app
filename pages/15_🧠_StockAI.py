@@ -19,7 +19,7 @@ def get_data(t, p):
     df = yf.download(f"{t}.JK", period=p, interval="1d", progress=False, threads=False, session=session)
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
-            df = df.dropna(subset=["Close"])
+    df = df.dropna(subset=["Close"])
     return df
 
 if st.button("🔍 Analisis", type="primary"):

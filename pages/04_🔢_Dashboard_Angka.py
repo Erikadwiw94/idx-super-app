@@ -27,24 +27,54 @@ st.divider()
 
 @st.cache_data(ttl=300)
 def get_data(t, start, end):
+    """Ambil data via yf.download (tanpa Ticker) dengan 3 lapis fallback."""
     try:
         session = curl_requests.Session(impersonate="chrome")
         end_dt = datetime.strptime(end.strftime("%Y-%m-%d"), "%Y-%m-%d")
         end_inclusive = (end_dt + timedelta(days=1)).strftime("%Y-%m-%d")
         
-        df = yf.Ticker(f"{t}.JK", session=session).history(
-            start=start.strftime("%Y-%m-%d"), end=end_inclusive, interval="1d", timeout=20
-        )
-        if df.empty:
-            df = yf.download(f"{t}.JK", start=start.strftime("%Y-%m-%d"), end=end_inclusive,
+        df = pd.DataFrame()
+        method = ""
+        
+        # METODE 1: yf.download dengan start/end
+        try:
+            df = yf.download(f"{t}.JK", start=start.strftime("%Y-%m-%d"), end=end_inclusive, 
                              interval="1d", progress=False, threads=False, session=session)
+            if not df.empty:
+                method = "yf.download(start/end)"
+        except Exception:
+            pass
+        
+        # METODE 2: yf.download dengan period
+        if df.empty:
+            try:
+                df = yf.download(f"{t}.JK", period="1y", interval="1d", 
+                                 progress=False, threads=False, session=session)
+                if not df.empty:
+                    method = "yf.download(period=1y)"
+            except Exception:
+                pass
+        
+        # METODE 3: Tanpa session
+        if df.empty:
+            try:
+                df = yf.download(f"{t}.JK", period="6mo", interval="1d", 
+                                 progress=False, threads=False)
+                if not df.empty:
+                    method = "yf.download(no session)"
+            except Exception:
+                pass
+        
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
+        
+        # PENTING: Buang baris NaN
         df = df.dropna(subset=['Close'])
-        return df
+        
+        return df, method
     except Exception as e:
-        st.error(f"Error: {e}")
-        return pd.DataFrame()
+        st.error(f"Error fetching data: {e}")
+        return pd.DataFrame(), "GAGAL"
 
 def safe_metric(col, label, value, delta=None, fmt="{:,.0f}", prefix="Rp "):
     """Tampilkan metrik dengan aman (N/A jika NaN)."""
@@ -57,16 +87,24 @@ def safe_metric(col, label, value, delta=None, fmt="{:,.0f}", prefix="Rp "):
             col.metric(label, f"{prefix}{fmt.format(value)}")
 
 if start_date >= end_date:
-    st.error("Tanggal mulai harus lebih awal.")
+    st.error("Tanggal mulai harus lebih awal dari tanggal selesai.")
     st.stop()
 
 with st.spinner(f"Menarik data {ticker_input}..."):
-    df = get_data(ticker_input, start_date, end_date)
+    df, method = get_data(ticker_input, start_date, end_date)
 
     if df.empty or len(df) < 2:
-        st.error(f"Data tidak ditemukan atau kurang dari 2 baris.")
+        st.error(f"❌ Data tidak ditemukan atau kurang dari 2 baris (0 baris).")
+        st.warning("**Penyebab:** IP server Anda kemungkinan sedang di-rate-limit oleh Yahoo Finance, atau patch 'PatchedTicker' bermasalah.")
+        st.info("""
+        **Solusi:**
+        1. Tunggu 10-30 menit, lalu coba lagi.
+        2. Ganti saham lain (misal `BBRI`, `TLKM`).
+        3. Gunakan halaman **📊 Fundamental UI** (data Excel lokal) atau **🚀 Potential Gainers** (data tersimpan).
+        """)
         st.stop()
 
+    # Hitung indikator
     df.ta.sma(length=20, append=True)
     df.ta.sma(length=50, append=True)
     df.ta.sma(length=200, append=True)
@@ -79,9 +117,10 @@ with st.spinner(f"Menarik data {ticker_input}..."):
     latest = df.iloc[-1]
     prev = df.iloc[-2]
     
-    st.success(f"✅ Data terakhir: **{df.index[-1].strftime('%d %b %Y')}** ({len(df)} baris)")
+    st.success(f"✅ Data terakhir: **{df.index[-1].strftime('%d %b %Y')}** ({len(df)} baris) | Metode: {method}")
     st.subheader(f"📊 Nilai Indikator: {ticker_input}")
     
+    # --- METRIK UTAMA ---
     price = latest['Close']
     change = ((price - prev['Close']) / prev['Close']) * 100 if prev['Close'] != 0 else 0
     

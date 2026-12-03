@@ -1,11 +1,12 @@
 import streamlit as st
-import yfinance as yf
 import pandas as pd
 import pandas_ta_classic as ta
 import plotly.graph_objects as go
 from datetime import date, timedelta, datetime
-from curl_cffi import requests as curl_requests
+import requests
+import time
 
+st.set_page_config(page_title="Pro Technical", page_icon="📉", layout="wide")
 st.title("📉 Pro Technical Indicators")
 st.write("Analisis teknikal lanjutan menggunakan library `pandas_ta_classic` (Setara Stockbit Pro).")
 st.divider()
@@ -13,79 +14,105 @@ st.divider()
 # --- PANEL PARAMETER ---
 with st.container():
     col1, col2, col3 = st.columns([2, 2, 3])
-    
     with col1:
         ticker_input = st.text_input("Kode Saham (tanpa .JK)", value="BBCA").upper()
-    
     with col2:
-        # Default: 1 Tahun terakhir s/d HARI INI
         default_start = date.today() - timedelta(days=365)
         default_end = date.today()
-        
-        date_range = st.date_input(
-            "Pilih Rentang Periode",
-            value=(default_start, default_end),
-            max_value=date.today() # Batasi sampai hari ini
-        )
-        
+        date_range = st.date_input("Pilih Rentang Periode", value=(default_start, default_end), max_value=date.today())
         if len(date_range) == 2:
             start_date, end_date = date_range
         else:
             start_date, end_date = default_start, default_end
-            st.warning("Silakan pilih tanggal mulai dan tanggal selesai.")
-            
-        st.caption(f"📅 Data ditarik dari **{start_date.strftime('%d %b %Y')}** s/d **{end_date.strftime('%d %b %Y')}** (Hari ini)")
-
+        st.caption(f"📅 Data ditarik dari **{start_date.strftime('%d %b %Y')}** s/d **{end_date.strftime('%d %b %Y')}**")
     with col3:
-        pilihan_indikator = st.multiselect(
-            "Pilih Indikator",
-            ["MACD", "RSI", "SMA 20", "SMA 50", "Bollinger Bands", "Volume"],
-            default=["MACD", "RSI", "SMA 20"]
-        )
+        pilihan_indikator = st.multiselect("Pilih Indikator", ["MACD", "RSI", "SMA 20", "SMA 50", "Bollinger Bands", "Volume"], default=["MACD", "RSI", "SMA 20"])
 
 st.divider()
 
 @st.cache_data(ttl=300)
-def get_data(ticker, start, end):
-    try:
-        session = curl_requests.Session(impersonate="chrome")
-        # Trik: Yahoo `end` bersifat eksklusif, tambah 1 hari
-        end_dt = datetime.strptime(end.strftime("%Y-%m-%d"), "%Y-%m-%d")
-        end_inclusive = (end_dt + timedelta(days=1)).strftime("%Y-%m-%d")
-        
-        # Coba metode Ticker().history() (lebih stabil untuk rentang spesifik)
-        ticker_obj = yf.Ticker(f"{ticker}.JK", session=session)
-        df = ticker_obj.history(start=start.strftime("%Y-%m-%d"), end=end_inclusive, interval="1d", timeout=20)
-        
-        # Fallback jika kosong
-        if df.empty:
-            df = yf.download(f"{ticker}.JK", start=start.strftime("%Y-%m-%d"), end=end_inclusive, interval="1d", progress=False, threads=False, session=session)
-
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
+def fetch_yahoo_chart(ticker, start_dt, end_dt):
+    """
+    Menembak API Chart Yahoo Finance langsung (tanpa library yfinance).
+    Ini 100% kebal dari monkey patch dan blokir library.
+    """
+    # Konversi tanggal ke Unix timestamp
+    start_ts = int(datetime.combine(start_dt, datetime.min.time()).timestamp())
+    end_ts = int(datetime.combine(end_dt, datetime.min.time()).timestamp()) + 86400  # +1 hari
+    
+    # Coba beberapa endpoint Yahoo (query1, query2)
+    endpoints = [
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}.JK?period1={start_ts}&period2={end_ts}&interval=1d",
+        f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker}.JK?period1={start_ts}&period2={end_ts}&interval=1d",
+    ]
+    
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    
+    for url in endpoints:
+        try:
+            r = requests.get(url, headers=headers, timeout=15)
+            if r.status_code != 200:
+                continue
             
-        # PENTING: Buang baris NaN (hari libur / data kosong)
-        df = df.dropna(subset=['Close'])
-        return df
-    except Exception as e:
-        st.error(f"Gagal mengambil data: {e}")
-        return pd.DataFrame()
+            data = r.json()
+            if "chart" not in data or "result" not in data["chart"] or not data["chart"]["result"]:
+                continue
+            
+            result = data["chart"]["result"][0]
+            timestamps = result.get("timestamp", [])
+            quotes = result.get("indicators", {}).get("quote", [{}])[0]
+            
+            if not timestamps or not quotes.get("close"):
+                continue
+            
+            df = pd.DataFrame({
+                "Open": quotes.get("open"),
+                "High": quotes.get("high"),
+                "Low": quotes.get("low"),
+                "Close": quotes.get("close"),
+                "Volume": quotes.get("volume"),
+            }, index=pd.to_datetime(timestamps, unit="s"))
+            
+            df = df.dropna(subset=['Close'])
+            
+            if len(df) > 0:
+                return df, f"Yahoo Chart API ({url.split('//')[1].split('/')[0]})"
+        except Exception:
+            continue
+    
+    return pd.DataFrame(), "GAGAL"
 
 if start_date >= end_date:
     st.error("Tanggal mulai harus lebih awal dari tanggal selesai.")
     st.stop()
 
-with st.spinner(f"Menarik data {ticker_input} dari {start_date} sampai {end_date}..."):
-    df = get_data(ticker_input, start_date, end_date)
+with st.spinner(f"Menarik data {ticker_input} dari {start_date} s/d {end_date}..."):
+    df, method = fetch_yahoo_chart(ticker_input, start_date, end_date)
 
     if df.empty:
-        st.error("Data tidak ditemukan. Pastikan kode saham benar dan koneksi internet stabil.")
+        st.error("❌ Data tidak ditemukan dari Yahoo Finance Chart API.")
+        st.warning("**Kemungkinan Penyebab:**")
+        st.markdown("""
+        1. **Kode saham salah** (misal: `BBCA` bukan `BBCA.JK`).
+        2. **Yahoo Finance benar-benar memblokir IP server Anda** (rate-limit ekstrem).
+        3. **Saham tidak aktif / delisting**.
+        
+        **Solusi:**
+        - Ganti ke saham lain: `BBRI`, `TLKM`, `ASII`, `BMRI`.
+        - Tunggu 10-30 menit jika IP diblokir.
+        - Gunakan halaman **📊 Fundamental UI** (data Excel lokal).
+        - Gunakan **🚀 Potential Gainers** (data hasil scan tersimpan).
+        """)
         st.stop()
         
     if len(df) < 2:
-        st.warning(f"Data historis terlalu sedikit ({len(df)} baris). Grafik mungkin tidak muncul sempurna.")
+        st.warning(f"Data historis sangat sedikit ({len(df)} baris).")
 
-    st.success(f"✅ Berhasil! Data terakhir: **{df.index[-1].strftime('%d %b %Y')}** ({len(df)} baris)")
+    st.success(f"✅ Data terakhir: **{df.index[-1].strftime('%d %b %Y')}** ({len(df)} baris) | Sumber: {method}")
 
     # --- HITUNG INDIKATOR ---
     if "MACD" in pilihan_indikator:
@@ -103,7 +130,7 @@ with st.spinner(f"Menarik data {ticker_input} dari {start_date} sampai {end_date
     st.subheader(f"📊 Grafik {ticker_input} ({start_date.strftime('%d %b %Y')} - {end_date.strftime('%d %b %Y')})")
     
     fig = go.Figure()
-    fig.add_trace(go.Candlestick(x=df.index, open=df['Open'], high=df['High'], low=df['Low'], close=df['Close'].dropna(), name="Harga"))
+    fig.add_trace(go.Candlestick(x=df.index, open=df['Open'], high=df['High'], low=df['Low'], close=df['Close'], name="Harga"))
 
     if "SMA 20" in pilihan_indikator and 'SMA_20' in df.columns:
         fig.add_trace(go.Scatter(x=df.index, y=df['SMA_20'], name="SMA 20", line=dict(color='orange', width=1.5)))
