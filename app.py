@@ -64,14 +64,20 @@ for p in pages:
     match = re.match(r'^(\d+)_(.*)\.py$', p)
     if match:
         num, rest = match.groups()
+        icon = "📄"
+        title = rest.replace("_", " ").strip()
+        
+        # Pisahkan emoji jika ada
         if "_" in rest:
             parts = rest.split("_", 1)
-            if len(parts[0]) <= 3 and not parts[0].isalnum():
-                icon = parts[0]; title = parts[1].replace("_", " ")
-            else:
-                icon = "📄"; title = rest.replace("_", " ")
-        else:
-            icon = "📄"; title = rest.replace("_", " ")
+            if len(parts[0]) <= 3 and not parts[0].isalnum() and parts[0].strip():
+                icon = parts[0]
+                title = parts[1].replace("_", " ").strip()
+        
+        # FALLBACK: jika title kosong, gunakan nama file tanpa nomor
+        if not title or title.strip(" _") == "":
+            title = p.replace(".py", "").lstrip("0123456789_").strip("_ ").strip() or "Untitled"
+        
         page_list.append(st.Page(f"{PAGES_DIR}/{p}", title=title, icon=icon))
     else:
         page_list.append(st.Page(f"{PAGES_DIR}/{p}"))
