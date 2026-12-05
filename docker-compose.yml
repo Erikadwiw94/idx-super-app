@@ -1,0 +1,34 @@
+version: '3.8'
+
+services:
+  super-app:
+    build: .
+    container_name: idx-super-app
+    ports:
+      - "8501:8501"
+    volumes:
+      # Mount database agar data tidak hilang saat container restart
+      - ./stock_data.db:/app/stock_data.db
+      - ./data:/app/data
+    environment:
+      # Ganti URL ini sesuai dengan service/domain kamu
+      - BOZ_URL=http://boz:3000
+      - IDX_UI_URL=http://idx-ui:3001
+      - API_URL=http://idx-api:8000
+    restart: unless-stopped
+
+  # --- CONTOH SERVICE LAIN (Hapus jika tidak dipakai) ---
+  
+  # boz:
+  #   build: ../BOZ
+  #   container_name: boz-nextjs
+  #   ports:
+  #     - "3000:3000"
+  #   restart: unless-stopped
+
+  # idx-api:
+  #   build: ../IDX-API
+  #   container_name: idx-api
+  #   ports:
+  #     - "8000:8000"
+  #   restart: unless-stopped
