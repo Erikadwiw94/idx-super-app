@@ -65,13 +65,13 @@ Semua berjalan di server Anda sendiri, tanpa biaya langganan bulanan.
 
 > *Tambahkan screenshot Anda sendiri di folder `screenshots/` untuk membuat README ini lebih hidup!*
 
-| Landing Page | Mega Dashboard 113 Indikator |
+| Landing Page | BOZ |
 | :---: | :---: |
-| ![Home](screenshots/home.png) | ![Mega Dashboard](screenshots/mega-dashboard.png) |
+| ![Home](screenshots/home.png) | ![ BOZ ](screenshots/BOZ.png) |
 
-| Bandarmology | Ultimate Analyzer |
+| IDX-UI | Stocks_Dashboard |
 | :---: | :---: |
-| ![Bandarmology](screenshots/bandarmology.png) | ![Analyzer](screenshots/analyzer.png) |
+| ![Bandarmology](screenshots/IDX-UI.png) | ![Analyzer](screenshots/Stocks_Dashboard.png) |
 
 *(Cara menambahkan: buat folder `screenshots/`, lalu letakkan file gambar dengan nama sesuai di atas).*
 
