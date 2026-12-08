@@ -30,3 +30,9 @@ cloudflared*
 # Environment Variables
 .env
 .env.*
+venv/
+__pycache__/
+*.log
+*.bak
+*.deb*
+stock_data.db
