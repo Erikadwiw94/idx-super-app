@@ -9,30 +9,22 @@ venv/
 .venv/
 env/
 
-# Streamlit & Database
+# Database & Data
 stock_data.db
 *.db-journal
-.streamlit/secrets.toml
-
-# Logs & Backups
 *.log
 *.log.bak
 *.bak
 *.bak.*
-_backup_pages/
 
-# Installers & Binaries
+# Installer & Binary besar
 *.deb
 *.deb.*
 get-pip.py
 cloudflared*
 
-# Environment Variables
-.env
-.env.*
-venv/
-__pycache__/
-*.log
-*.bak
-*.deb*
-stock_data.db
+# Streamlit secrets
+.streamlit/secrets.toml
+
+# Backup
+_backup_pages/
