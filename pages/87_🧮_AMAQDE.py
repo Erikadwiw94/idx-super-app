@@ -9,7 +9,7 @@ st.markdown("""
 """)
 
 # URL ke UI Next.js (Port 3005 yang sudah kita ubah)
-app_url = "http://192.168.161.1:3005"
+app_url = "/amaqde/"
 
 # Tombol cadangan
 st.link_button("Buka AMAQDE di Tab Baru ↗️", app_url, type="primary")

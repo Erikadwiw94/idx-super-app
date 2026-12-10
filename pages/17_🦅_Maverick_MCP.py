@@ -10,7 +10,7 @@ st.title("🦅 Maverick MCP (Dynamic Tools)")
 st.write("Menampilkan seluruh tools dari server `maverick-mcp` (Port 8003) secara dinamis.")
 st.divider()
 
-MCP_URL = "http://localhost:8003/mcp"
+MCP_URL = "http://localhost:8000/mcp"
 
 def parse_mcp_response(response):
     text = response.text

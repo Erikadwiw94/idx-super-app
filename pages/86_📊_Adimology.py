@@ -10,7 +10,7 @@ Menghitung target R1/max berdasarkan Avg Bandar, tracking hit rate, AI Story Ana
 """)
 
 # URL aplikasi Next.js
-app_url = "http://192.168.161.1:3003"
+app_url = "/adimology/"
 
 # Tombol cadangan
 st.link_button("Buka Adimology di Tab Baru ↗️", app_url, type="primary")
