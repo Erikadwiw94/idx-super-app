@@ -14,6 +14,8 @@ VENV_PY = "/home/server/idx-super-app/venv/bin/python"
 # === SECTION 1: Cek syntax semua page ===
 st.header("1️⃣ Syntax Check (Semua Halaman)")
 
+import ast
+
 page_files = sorted(glob.glob(f"{PAGES_DIR}/*.py"))
 syntax_ok = []
 syntax_err = []
@@ -22,15 +24,14 @@ for f in page_files:
     name = os.path.basename(f)
     if name.startswith("_disabled_"):
         continue
-    result = subprocess.run(
-        [VENV_PY, "-m", "py_compile", f],
-        capture_output=True, text=True
-    )
-    if result.returncode == 0:
+    try:
+        with open(f, "r", encoding="utf-8", errors="ignore") as fh:
+            ast.parse(fh.read(), filename=f)
         syntax_ok.append(name)
-    else:
-        syntax_err.append((name, result.stderr[:300]))
-
+    except SyntaxError as e:
+        syntax_err.append((name, f"SyntaxError line {e.lineno}: {e.msg}"))
+    except Exception as e:
+        syntax_err.append((name, f"Error: {e}"))
 col1, col2 = st.columns(2)
 col1.metric("✅ Syntax OK", len(syntax_ok))
 col2.metric("❌ Syntax Error", len(syntax_err), delta_color="inverse")
