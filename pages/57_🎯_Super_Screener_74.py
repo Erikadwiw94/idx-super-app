@@ -70,6 +70,7 @@ def load_local_market_data():
         return {}, f"Error: {e}"
 
 LOCAL_DATA, LOCAL_FILE = load_local_market_data()
+st.caption(f"🔍 DEBUG: {len(LOCAL_DATA)} ticker | file: {LOCAL_FILE}")
 
 def safe_get(row_dict, *keys, default=None):
     """Cari nilai dari dict dengan beberapa kemungkinan nama kolom."""

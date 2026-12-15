@@ -8,7 +8,7 @@ st.markdown("Aplikasi CLI yang di-wrap ke dalam antarmuka web. Masukkan kode sah
 # Form Input
 col1, col2 = st.columns([1, 2])
 with col1:
-    ticker = st.text_input("Masukkan Ticker (contoh: BBCA, TLKM, BMRI):", value="BBCA").upper()
+    ticker = st.text_input("Kode Saham IDX (tanpa .JK):", value="BBCA").upper()
 with col2:
     st.write("")
     st.write("")

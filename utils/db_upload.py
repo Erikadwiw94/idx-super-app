@@ -28,16 +28,22 @@ def init_table():
 def save(df: pd.DataFrame):
     init_table()
     df = df.copy()
-    
+
     with _conn() as c:
         cursor = c.execute("PRAGMA table_info(uploaded_prices)")
         db_cols = [row[1] for row in cursor.fetchall()]
-        
+
     cols_to_keep = [col for col in df.columns if col in db_cols]
     df = df[cols_to_keep]
-    
-    df["date"] = df["date"].dt.strftime("%Y-%m-%d")
-    
+
+    # Robust: handle both datetime & string
+    if "date" in df.columns:
+        if pd.api.types.is_datetime64_any_dtype(df["date"]):
+            df["date"] = df["date"].dt.strftime("%Y-%m-%d")
+        else:
+            df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+            df = df.dropna(subset=["date"])
+
     with _conn() as c:
         df.to_sql("_tmp_upload", c, if_exists="replace", index=False)
         col_str = ", ".join(df.columns)

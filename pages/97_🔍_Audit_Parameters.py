@@ -53,12 +53,19 @@ def parse_page(path):
         if not isinstance(node, ast.Call):
             continue
         f = node.func
-        # st.<widget>(...)
+        w = None
+        # Kasus 1: st.<widget>(...)
         if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "st":
             w = f.attr
-        elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Attribute):
-            # st.components.v1.iframe
+        # Kasus 2: components.<widget>(...) — from streamlit.components.v1 import components
+        elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "components":
             w = f.attr
+        # Kasus 3: st.components.v1.<widget>(...)
+        elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Attribute):
+            w = f.attr
+        # Kasus 4: iframe(...) — from streamlit.components.v1 import iframe
+        elif isinstance(f, ast.Name) and f.id in ("iframe", "html"):
+            w = f.id
         else:
             continue
 

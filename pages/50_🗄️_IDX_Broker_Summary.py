@@ -51,7 +51,7 @@ if not available_dates:
 
 # Tampilkan pilihan tanggal
 selected_date = st.sidebar.selectbox("Pilih Tanggal Bursa:", available_dates)
-ticker = st.sidebar.text_input("Kode Saham (misal: BBCA):", value="BBCA").upper()
+ticker = st.sidebar.text_input("Kode Saham IDX (tanpa .JK):", value="BBCA").upper()
 
 broker_list = sorted(os.listdir(BROKER_DIR))
 broker_list = [b for b in broker_list if os.path.isdir(os.path.join(BROKER_DIR, b))]

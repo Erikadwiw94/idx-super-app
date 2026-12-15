@@ -7,7 +7,7 @@ st.title("🎯 Master Analysis — One Ticker, All Insights")
 
 with st.sidebar:
     st.header("⚙️ Parameter Global")
-    ticker = st.text_input("Kode Saham:", value="BBCA", key="master_ticker").upper()
+    ticker = st.text_input("Kode Saham IDX (tanpa .JK):", value="BBCA", key="master_ticker").upper()
     periode = st.selectbox("Periode:", ["1mo", "3mo", "6mo", "1y"], index=2)
     run_btn = st.button("🚀 Analisis Semua", type="primary")
 

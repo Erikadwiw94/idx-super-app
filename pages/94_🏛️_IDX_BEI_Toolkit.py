@@ -51,7 +51,7 @@ with tab2:
 with tab3:
     st.subheader("Bandarmology Analyzer")
     st.caption("Analisis konsentrasi broker & flow")
-    ticker = st.text_input("Kode Saham:", "BBCA", key="bandar_ticker")
+    ticker = st.text_input("Kode Saham IDX (tanpa .JK):", "BBCA", key="bandar_ticker")
     top_n = st.slider("Top N Broker:", 5, 20, 10)
     if st.button("🔍 Analisis Bandarmology", key="btn_bandar"):
         with st.spinner(f"Menganalisis {ticker}..."):

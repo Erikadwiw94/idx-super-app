@@ -59,7 +59,7 @@ st.sidebar.header("⚙️ Analysis Mode")
 mode = st.sidebar.radio("Select Mode", ["Investasi Jangka Panjang", "Trading"])
 
 st.sidebar.header("🔍 Market Scanner")
-ticker_input = st.sidebar.text_input("Ticker IDX (Gunakan .JK)", value="BBCA.JK").upper()
+ticker_input = st.sidebar.text_input("Kode Saham IDX (tanpa .JK):", value="BBCA.JK").upper()
 horizon = st.sidebar.slider("Projection Horizon (Days)", 5, 60, 14)
 
 st.sidebar.header("🎛️ Advanced Settings")

@@ -15,7 +15,7 @@ Data bersifat **End-of-Day (EOD)** — diambil setelah bursa tutup.
 # === SIDEBAR: Konfigurasi ===
 with st.sidebar:
     st.header("⚙️ Parameter")
-    ticker = st.text_input("Kode Saham:", value="BBCA").upper()
+    ticker = st.text_input("Kode Saham IDX (tanpa .JK):", value="BBCA").upper()
     
     # Date picker
     default_date = datetime.now() - timedelta(days=1)
