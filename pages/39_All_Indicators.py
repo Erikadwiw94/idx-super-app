@@ -208,7 +208,7 @@ fig.update_layout(
     title=f"{indicator} - {ticker}",
     legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
 )
-st.plotly_chart(fig, use_container_width=True)
+st.plotly_chart(fig, width="stretch")
 
 # --- INFO INDIKATOR ---
 with st.expander("ℹ️ Tentang Indikator Ini"):
@@ -217,4 +217,4 @@ with st.expander("ℹ️ Tentang Indikator Ini"):
     st.write(f"**Tipe:** {'Overlay di Harga (Trend/MA)' if is_overlay else 'Panel Terpisah (Momentum/Volume/Volatility)'}")
     
 with st.expander("📋 Lihat Data Mentah (5 Baris Terakhir)"):
-    st.dataframe(df.tail(), use_container_width=True)
+    st.dataframe(df.tail(), width="stretch")

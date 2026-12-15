@@ -35,7 +35,7 @@ with tab1:
                 indices = client.get_index_list()
                 if indices:
                     df_idx = pd.DataFrame([asdict(i) for i in indices])
-                    st.dataframe(df_idx, use_container_width=True)
+                    st.dataframe(df_idx, width="stretch")
                 else:
                     st.warning("Tidak ada data indeks yang diterima.")
             except Exception as e:
@@ -51,7 +51,7 @@ with tab2:
                     gainers = client.get_top_gainer()
                     if gainers:
                         df_gain = pd.DataFrame([asdict(g) for g in gainers])
-                        st.dataframe(df_gain, use_container_width=True)
+                        st.dataframe(df_gain, width="stretch")
                 except Exception as e:
                     st.error(f"Error: {e}")
     
@@ -62,7 +62,7 @@ with tab2:
                     volumes = client.get_top_volume()
                     if volumes:
                         df_vol = pd.DataFrame([asdict(v) for v in volumes])
-                        st.dataframe(df_vol, use_container_width=True)
+                        st.dataframe(df_vol, width="stretch")
                 except Exception as e:
                     st.error(f"Error: {e}")
 
@@ -74,7 +74,7 @@ with tab3:
                 companies = client.get_company_profiles()
                 if 'data' in companies:
                     df_comp = pd.DataFrame(companies['data'])
-                    st.dataframe(df_comp, use_container_width=True)
+                    st.dataframe(df_comp, width="stretch")
                 else:
                     st.json(companies)
             except Exception as e:
@@ -95,7 +95,7 @@ with tab4:
                 financials = client.get_financial_data(period_year=year, period_quarter=quarter)
                 if 'data' in financials and financials['data']:
                     df_fin = pd.DataFrame(financials['data'])
-                    st.dataframe(df_fin, use_container_width=True)
+                    st.dataframe(df_fin, width="stretch")
                 else:
                     st.warning("Data fundamental tidak ditemukan untuk periode ini.")
             except Exception as e:

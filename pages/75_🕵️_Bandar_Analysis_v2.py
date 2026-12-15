@@ -30,7 +30,7 @@ with tab1:
         with cols[i % 2]:
             st.markdown(f"**{title}**")
             if os.path.exists(filepath):
-                st.image(filepath, use_container_width=True)
+                st.image(filepath, width="stretch")
             else:
                 st.warning(f"File `{filename}` tidak ditemukan di folder Figures.")
 
@@ -65,7 +65,7 @@ with tab3:
             file_path = os.path.join(data_dir, selected_file)
             try:
                 df = pd.read_excel(file_path)
-                st.dataframe(df.head(100), use_container_width=True)
+                st.dataframe(df.head(100), width="stretch")
                 st.caption(f"Menampilkan 100 baris pertama dari {len(df)} total baris.")
             except Exception as e:
                 st.error(f"Gagal membaca file Excel: {e}")

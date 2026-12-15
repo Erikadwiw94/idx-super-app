@@ -21,10 +21,10 @@ services = [
     {"name": "Maverick MCP (52 Tools)", "port": 8003, "desc": "API AI & Analisis lanjutan.", "url": "http://localhost:8003"},
     {"name": "BOZ (Next.js)", "port": 21526, "desc": "Dashboard UI modern berbasis React.", "url": "http://localhost:21526"},
     {"name": "IDX-UI (Deno)", "port": 50270, "desc": "Screener & Fundamental UI.", "url": "http://localhost:50270"},
-    {"name": "Sentimeter (Bun)", "port": 3001, "desc": "API AI Sentimen & Rekomendasi.", "url": "http://localhost:3001"},
+    {"name": "Sentimeter (Bun)", "port": 3001, "desc": "API AI Sentimen & Rekomendasi.", "url": "http://192.168.161.1:3001"},
     {"name": "Stock-Market-Analyst", "port": 8503, "desc": "Aplikasi Streamlit analisis.", "url": "http://localhost:8503"},
     {"name": "Fundamental UI", "port": 8504, "desc": "UI Fundamental (Bun/Vite).", "url": "http://localhost:8504"},
-    {"name": "auto-news report", "port": 3131, "desc": "Server report berita harian.", "url": "http://localhost:3131"},
+    {"name": "auto-news report", "port": 3131, "desc": "Server report berita harian.", "url": "http://192.168.161.1:3131"},
     {"name": "auto-news stock-api", "port": 13052, "desc": "API berita saham.", "url": "http://localhost:13052"},
     {"name": "idx-bei Neo4j", "port": 7474, "desc": "Database Graph relasi saham.", "url": "http://localhost:7474"},
 ]

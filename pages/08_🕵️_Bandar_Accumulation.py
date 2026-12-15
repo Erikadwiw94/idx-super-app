@@ -156,7 +156,7 @@ with st.spinner(f"Menganalisis {ticker_input} dari {start_str} s/d {end_str}..."
     fig.add_trace(go.Scatter(x=df.index, y=df['OBV'], name="OBV", line=dict(color='cyan')), row=3, col=1)
 
     fig.update_layout(height=800, xaxis_rangeslider_visible=False, showlegend=True, margin=dict(l=20, r=20, t=40, b=20))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # --- TABEL DETAIL ---
     st.write("### 📅 Detail Sinyal (10 Hari Terakhir)")
@@ -166,4 +166,4 @@ with st.spinner(f"Menganalisis {ticker_input} dari {start_str} s/d {end_str}..."
     display_df['Volume'] = display_df['Volume'].map('{:,.0f}'.format)
     display_df['OBV'] = display_df['OBV'].map('{:,.0f}'.format)
     
-    st.dataframe(display_df, use_container_width=True)
+    st.dataframe(display_df, width="stretch")

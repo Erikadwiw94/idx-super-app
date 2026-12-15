@@ -20,7 +20,7 @@ with col2:
     mode = st.selectbox("Analysis Mode:", ["Investasi Jangka Panjang", "Trading"])
 with col3:
     st.markdown("<br>", unsafe_allow_html=True)
-    tombol = st.button("🔍 Analyze", type="primary", use_container_width=True)
+    tombol = st.button("🔍 Analyze", type="primary", width="stretch")
 
 st.divider()
 
@@ -191,4 +191,4 @@ if tombol:
                 fig.add_trace(go.Scatter(x=df.index, y=df['SMA_50'], name="SMA 50", line=dict(color='cyan', width=1.5)))
 
             fig.update_layout(height=500, xaxis_rangeslider_visible=False, margin=dict(l=20, r=20, t=20, b=20))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")

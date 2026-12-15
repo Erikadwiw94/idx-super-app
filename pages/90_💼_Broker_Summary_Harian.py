@@ -162,12 +162,12 @@ if run_btn:
                 with col1:
                     st.markdown("### 🟢 Top 10 Broker BELI")
                     top_buy = df.nlargest(10, buy_col)[[broker_col, buy_col, sell_col, 'Net']]
-                    st.dataframe(top_buy, use_container_width=True)
+                    st.dataframe(top_buy, width="stretch")
                 
                 with col2:
                     st.markdown("### 🔴 Top 10 Broker JUAL")
                     top_sell = df.nlargest(10, sell_col)[[broker_col, buy_col, sell_col, 'Net']]
-                    st.dataframe(top_sell, use_container_width=True)
+                    st.dataframe(top_sell, width="stretch")
                 
                 # === ANALISIS BANDARMOLOGY ===
                 st.markdown("---")
@@ -191,7 +191,7 @@ if run_btn:
             
             st.markdown("---")
             st.subheader("📄 Data Lengkap (Raw)")
-            st.dataframe(df, use_container_width=True, height=400)
+            st.dataframe(df, width="stretch", height=400)
             
             # Tombol download
             csv = df.to_csv(index=False).encode('utf-8')

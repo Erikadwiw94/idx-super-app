@@ -29,7 +29,7 @@ with tab1:
                     # Ekstrak data dari struktur JSON standar { "data": [...] }
                     if "data" in data and data["data"]:
                         df = pd.DataFrame(data["data"])
-                        st.dataframe(df, use_container_width=True)
+                        st.dataframe(df, width="stretch")
                         st.success(f"Berhasil menarik {len(df)} data perusahaan.")
                     else:
                         st.warning("Data kosong atau format tidak dikenali.")
@@ -49,7 +49,7 @@ with tab2:
                     data = response.json()
                     if "data" in data and data["data"]:
                         df = pd.DataFrame(data["data"])
-                        st.dataframe(df, use_container_width=True)
+                        st.dataframe(df, width="stretch")
                     else:
                         st.warning("Data kosong atau format tidak dikenali.")
                         st.json(data)
@@ -69,7 +69,7 @@ with tab3:
                     data = response.json()
                     if "data" in data and data["data"]:
                         df = pd.DataFrame(data["data"])
-                        st.dataframe(df, use_container_width=True)
+                        st.dataframe(df, width="stretch")
                     else:
                         st.warning("Data kosong atau format tidak dikenali.")
                         st.json(data)

@@ -197,7 +197,7 @@ st.write(f"### 📊 Menampilkan **{len(filtered)}** dari **{len(df)}** project")
 # ============================================================
 st.dataframe(
     filtered[["Status", "Nama", "Tipe", "🐍", "⬢", "🐹", "🐳", "📖", "Ukuran", "Terakhir Diubah", "Streamlit Menu"]],
-    use_container_width=True,
+    width="stretch",
     hide_index=True,
     height=600
 )

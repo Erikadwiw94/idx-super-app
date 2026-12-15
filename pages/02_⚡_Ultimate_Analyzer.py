@@ -27,7 +27,7 @@ with col2:
         start_date, end_date = default_start, default_end
 with col3:
     st.markdown("<br>", unsafe_allow_html=True)
-    tombol = st.button("🔍 Analisis", type="primary", use_container_width=True)
+    tombol = st.button("🔍 Analisis", type="primary", width="stretch")
 
 st.divider()
 
@@ -193,7 +193,7 @@ if tombol:
                               {'range': [40,65], 'color': "#ffa726"},
                               {'range': [65,100], 'color': "#66bb6a"}]}))
             fig.update_layout(height=300, margin=dict(t=30, b=0, l=10, r=10))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
         
         with cs:
             if len(close) > 1:
@@ -209,4 +209,4 @@ if tombol:
         st.subheader(f"📈 Grafik Harga")
         fig2 = go.Figure(data=[go.Candlestick(x=df.index, open=df['Open'], high=df['High'], low=df['Low'], close=close)])
         fig2.update_layout(xaxis_rangeslider_visible=False, height=500)
-        st.plotly_chart(fig2, use_container_width=True)
+        st.plotly_chart(fig2, width="stretch")

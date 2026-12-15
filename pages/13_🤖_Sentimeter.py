@@ -6,7 +6,7 @@ st.title("🤖 Sentimeter (AI Sentiment & Recommendation)")
 st.write("Analisis berita dan rekomendasi saham dari server lokal `sentimeter` (Port 3001).")
 st.divider()
 
-API_URL = "http://localhost:3001"
+API_URL = "http://192.168.161.1:3001"
 
 def fetch_api(ep, method="GET", json_data=None):
     try:

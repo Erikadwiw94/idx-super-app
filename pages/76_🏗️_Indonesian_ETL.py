@@ -21,7 +21,7 @@ with tab1:
     dashboard_img = os.path.join(PROJECT_DIR, "Data Visualization", "dashboard.png")
     
     if os.path.exists(dashboard_img):
-        st.image(dashboard_img, caption="Dashboard Analisis Saham IDN Financials", use_container_width=True)
+        st.image(dashboard_img, caption="Dashboard Analisis Saham IDN Financials", width="stretch")
     else:
         st.warning("File gambar `dashboard.png` tidak ditemukan di folder `Data Visualization`.")
 
@@ -39,14 +39,14 @@ with tab2:
     with col1:
         erd_img = os.path.join(PROJECT_DIR, "Data Storing", "design", "ERD.png")
         if os.path.exists(erd_img):
-            st.image(erd_img, caption="Entity Relationship Diagram", use_container_width=True)
+            st.image(erd_img, caption="Entity Relationship Diagram", width="stretch")
         else:
             st.warning("File `ERD.png` tidak ditemukan.")
             
     with col2:
         rel_img = os.path.join(PROJECT_DIR, "Data Storing", "design", "Relasional.png")
         if os.path.exists(rel_img):
-            st.image(rel_img, caption="Diagram Relasional", use_container_width=True)
+            st.image(rel_img, caption="Diagram Relasional", width="stretch")
         else:
             st.warning("File `Relasional.png` tidak ditemukan.")
 

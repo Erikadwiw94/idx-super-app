@@ -20,7 +20,7 @@ with tab1:
     
     if os.path.exists(result_file):
         df_result = pd.read_csv(result_file)
-        st.dataframe(df_result, use_container_width=True)
+        st.dataframe(df_result, width="stretch")
         st.info(f"Total baris data: {len(df_result)}")
     else:
         st.warning("File hasil perhitungan tidak ditemukan.")
@@ -51,7 +51,7 @@ with tab3:
             file_path = os.path.join(input_dir, selected_csv)
             try:
                 df = pd.read_csv(file_path)
-                st.dataframe(df.head(50), use_container_width=True)
+                st.dataframe(df.head(50), width="stretch")
             except Exception as e:
                 st.error(f"Gagal membaca CSV: {e}")
     else:

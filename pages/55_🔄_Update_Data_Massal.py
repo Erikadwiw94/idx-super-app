@@ -35,7 +35,7 @@ else:
     tickers = st.session_state.get('all_tickers', [])
 
 # --- TOMBOL MULAI ---
-if st.button("🚀 Mulai Update Data", type="primary", use_container_width=True):
+if st.button("🚀 Mulai Update Data", type="primary", width="stretch"):
     if not tickers:
         st.error("Daftar saham kosong. Silakan ambil daftar atau masukkan manual.")
         st.stop()

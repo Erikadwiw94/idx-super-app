@@ -331,7 +331,7 @@ for tab, (sector_name, sector_code) in zip(tabs, sectors.items()):
                         
                         # Create and display prediction chart with historical data
                         fig2 = create_prediction_chart(df, future_date_str, prediction, sector_name)
-                        st.plotly_chart(fig2, use_container_width=True)
+                        st.plotly_chart(fig2, width="stretch")
                         
                         # Display detailed prediction result
                         st.markdown("##### Hasil Prediksi Detail:")
@@ -411,7 +411,7 @@ for tab, (sector_name, sector_code) in zip(tabs, sectors.items()):
             
                 # Create and display historical chart
                 fig = create_historical_chart(filtered_df, sector_name)
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, width="stretch")
             else:
                 st.warning("Tidak ada data untuk ditampilkan dalam grafik")
             

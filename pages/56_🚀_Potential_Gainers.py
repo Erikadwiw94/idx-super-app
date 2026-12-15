@@ -120,18 +120,18 @@ if progress:
             "Harga": "Rp {:,.0f}", "Perubahan (%)": "{:+.2f}%",
             "Volume Ratio": "{:.2f}x", "RSI": "{:.1f}", "Skor": "{:.0f}"
         }).map(color_score, subset=['Skor'])
-        st.dataframe(styled, use_container_width=True, hide_index=True)
+        st.dataframe(styled, width="stretch", hide_index=True)
 
 st.divider()
 
 # --- TOMBOL AKSI ---
 col_a, col_b, col_c = st.columns(3)
 with col_a:
-    btn_scan = st.button("🚀 Lanjutkan Pindai (Sisa)", type="primary", use_container_width=True)
+    btn_scan = st.button("🚀 Lanjutkan Pindai (Sisa)", type="primary", width="stretch")
 with col_b:
-    btn_scan_all = st.button("🔄 Pindai Ulang Semua", use_container_width=True)
+    btn_scan_all = st.button("🔄 Pindai Ulang Semua", width="stretch")
 with col_c:
-    btn_reset = st.button("🗑️ Hapus Progres", use_container_width=True)
+    btn_reset = st.button("🗑️ Hapus Progres", width="stretch")
 
 if btn_reset:
     if os.path.exists(PROGRESS_FILE):

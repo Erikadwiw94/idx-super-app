@@ -114,7 +114,7 @@ st.dataframe(
         else ("background-color: rgba(239,68,68,0.2); color: #ef4444" if "🔴" in str(v) else ""),
         subset=["Status"]
     ),
-    use_container_width=True, hide_index=True
+    width="stretch", hide_index=True
 )
 
 st.divider()
@@ -133,7 +133,7 @@ st.dataframe(
         else ("background-color: rgba(239,68,68,0.2); color: #ef4444" if "❌" in str(v) or "🔴" in str(v) else "background-color: rgba(236,201,75,0.2)"),
         subset=["Sintaks"]
     ),
-    use_container_width=True, hide_index=True
+    width="stretch", hide_index=True
 )
 
 st.divider()

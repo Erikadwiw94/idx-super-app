@@ -52,7 +52,7 @@ if files:
         st.success(f"✅ Berhasil memproses {len(all_dfs)} file. Total {len(combined_df)} baris data terkumpul.")
         
         with st.expander("Lihat Preview Gabungan Data"):
-            st.dataframe(combined_df.tail(100), use_container_width=True)
+            st.dataframe(combined_df.tail(100), width="stretch")
 
         if st.button("💾 Simpan SEMUA Data ke Database", type="primary"):
             with st.spinner("Menyimpan ke database..."):
@@ -83,7 +83,7 @@ else:
 
     st.subheader("📅 Riwayat Upload per Tanggal")
     summary_df = get_summary()
-    st.dataframe(summary_df, use_container_width=True)
+    st.dataframe(summary_df, width="stretch")
 
     st.subheader("🔍 Cek Data Spesifik")
     col_filter1, col_filter2 = st.columns(2)
@@ -103,4 +103,4 @@ else:
         else:
             filtered_data = saved[(saved['date'].dt.strftime('%Y-%m-%d') == selected_date) & (saved['ticker'] == selected_ticker)]
             
-        st.dataframe(filtered_data, use_container_width=True)
+        st.dataframe(filtered_data, width="stretch")

@@ -37,7 +37,7 @@ with c2:
     ma_slow = st.number_input("MA Lambat (Slow MA):", min_value=20, max_value=200, value=50)
 with c3:
     st.markdown("<br>", unsafe_allow_html=True)
-    tombol = st.button("🚀 Jalankan Backtest", type="primary", use_container_width=True)
+    tombol = st.button("🚀 Jalankan Backtest", type="primary", width="stretch")
 
 st.divider()
 
@@ -147,7 +147,7 @@ if tombol:
                                      marker=dict(color='red', size=12, symbol='triangle-down')))
 
         fig.update_layout(height=500, xaxis_rangeslider_visible=False, margin=dict(l=20, r=20, t=20, b=20))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         # --- GRAFIK EQUITY CURVE ---
         st.subheader("📉 Equity Curve (Pertumbuhan Modal)")
@@ -155,4 +155,4 @@ if tombol:
         fig2.add_trace(go.Scatter(x=df.index, y=df['Strategy_Equity'], name="Strategi MA Crossover", line=dict(color='lime', width=2)))
         fig2.add_trace(go.Scatter(x=df.index, y=df['Market_Equity'], name="Buy & Hold", line=dict(color='gray', width=2, dash='dash')))
         fig2.update_layout(height=400, margin=dict(l=20, r=20, t=20, b=20), yaxis_title="Nilai Aset (Awal = 100)")
-        st.plotly_chart(fig2, use_container_width=True)
+        st.plotly_chart(fig2, width="stretch")

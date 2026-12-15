@@ -40,7 +40,7 @@ with col2:
     ticker = st.text_input("Kode Saham:", value="BBCA").upper()
 with col3:
     st.markdown("<br>", unsafe_allow_html=True)
-    tombol = st.button("🚀 Jalankan Tool", type="primary", use_container_width=True)
+    tombol = st.button("🚀 Jalankan Tool", type="primary", width="stretch")
 
 st.divider()
 
@@ -79,7 +79,7 @@ if tombol:
                     ind_data.append({"Indikator": name, "Nilai": val})
                 
                 df_ind = pd.DataFrame(ind_data)
-                st.dataframe(df_ind, use_container_width=True, hide_index=True)
+                st.dataframe(df_ind, width="stretch", hide_index=True)
 
                 st.divider()
 
@@ -95,7 +95,7 @@ if tombol:
                     sig_data.append({"Sinyal": name, "Status": f"{color} {v}"})
                 
                 df_sig = pd.DataFrame(sig_data)
-                st.dataframe(df_sig, use_container_width=True, hide_index=True)
+                st.dataframe(df_sig, width="stretch", hide_index=True)
 
                 st.divider()
 
@@ -105,7 +105,7 @@ if tombol:
                 
                 interp_data = [{"Aspek": k.title(), "Kesimpulan": v} for k, v in interpretation.items()]
                 df_interp = pd.DataFrame(interp_data)
-                st.dataframe(df_interp, use_container_width=True, hide_index=True)
+                st.dataframe(df_interp, width="stretch", hide_index=True)
 
             else:
                 # Untuk tool lain, tampilkan sebagai JSON mentah karena strukturnya berbeda

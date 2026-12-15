@@ -85,8 +85,8 @@ else:
         yaxis=dict(tickformat=",.0f")
     )
     
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     
     # Tabel Data Mentah
     with st.expander("Lihat Data Mentah (1 Menit)"):
-        st.dataframe(df.sort_index(ascending=False), use_container_width=True)
+        st.dataframe(df.sort_index(ascending=False), width="stretch")

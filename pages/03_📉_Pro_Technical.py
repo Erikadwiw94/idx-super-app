@@ -149,7 +149,7 @@ with st.spinner(f"Menarik data {ticker_input} dari {start_date} s/d {end_date}..
         margin=dict(l=20, r=20, t=20, b=20),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # --- GRAFIK INDIKATOR TAMBAHAN ---
     if "RSI" in pilihan_indikator:
@@ -161,7 +161,7 @@ with st.spinner(f"Menarik data {ticker_input} dari {start_date} s/d {end_date}..
             fig_rsi.add_hline(y=70, line_dash="dash", line_color="red", annotation_text="Overbought (70)")
             fig_rsi.add_hline(y=30, line_dash="dash", line_color="green", annotation_text="Oversold (30)")
             fig_rsi.update_layout(height=250, margin=dict(l=20, r=20, t=20, b=20))
-            st.plotly_chart(fig_rsi, use_container_width=True)
+            st.plotly_chart(fig_rsi, width="stretch")
 
     if "MACD" in pilihan_indikator:
         st.subheader("📊 MACD (Moving Average Convergence Divergence)")
@@ -175,7 +175,7 @@ with st.spinner(f"Menarik data {ticker_input} dari {start_date} s/d {end_date}..
             fig_macd.add_trace(go.Scatter(x=df.index, y=df[signal_col[0]], name="Signal Line", line=dict(color='orange')))
             fig_macd.add_trace(go.Bar(x=df.index, y=df[hist_col[0]], name="Histogram", marker_color='gray'))
             fig_macd.update_layout(height=250, margin=dict(l=20, r=20, t=20, b=20))
-            st.plotly_chart(fig_macd, use_container_width=True)
+            st.plotly_chart(fig_macd, width="stretch")
 
     if "Volume" in pilihan_indikator:
         st.subheader("📊 Volume Transaksi")
@@ -183,4 +183,4 @@ with st.spinner(f"Menarik data {ticker_input} dari {start_date} s/d {end_date}..
         colors = ['red' if row['Open'] > row['Close'] else 'green' for index, row in df.iterrows()]
         fig_vol.add_trace(go.Bar(x=df.index, y=df['Volume'], name="Volume", marker_color=colors))
         fig_vol.update_layout(height=250, margin=dict(l=20, r=20, t=20, b=20))
-        st.plotly_chart(fig_vol, use_container_width=True)
+        st.plotly_chart(fig_vol, width="stretch")

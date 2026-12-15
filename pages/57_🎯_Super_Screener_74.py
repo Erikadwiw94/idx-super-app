@@ -297,7 +297,7 @@ with col1:
     ticker = st.text_input("Kode Saham (tanpa .JK):", value="BBCA").upper().strip()
 with col2:
     st.markdown("<br>", unsafe_allow_html=True)
-    tombol = st.button("🎯 Evaluasi Sekarang", type="primary", use_container_width=True)
+    tombol = st.button("🎯 Evaluasi Sekarang", type="primary", width="stretch")
 
 if tombol and ticker:
     with st.spinner(f"Mengevaluasi {ticker}..."):
@@ -365,19 +365,19 @@ if tombol and ticker:
                 return ''
             return df.style.map(color_row, subset=['Lulus'])
         
-        with tabs[0]: st.dataframe(style_df(df_res), use_container_width=True, hide_index=True)
+        with tabs[0]: st.dataframe(style_df(df_res), width="stretch", hide_index=True)
         with tabs[1]:
             df_v = df_res[df_res['Status'] == 'Veto']
-            st.dataframe(style_df(df_v), use_container_width=True, hide_index=True)
+            st.dataframe(style_df(df_v), width="stretch", hide_index=True)
         with tabs[2]:
             df_w = df_res[df_res['Status'].isin(['Wajib', 'Wajib/Ideal'])]
-            st.dataframe(style_df(df_w), use_container_width=True, hide_index=True)
+            st.dataframe(style_df(df_w), width="stretch", hide_index=True)
         with tabs[3]:
             df_i = df_res[df_res['Status'].isin(['Ideal', 'Ideal/Wajib', 'Ideal / Filter', 'Wajib / Ideal'])]
-            st.dataframe(style_df(df_i), use_container_width=True, hide_index=True)
+            st.dataframe(style_df(df_i), width="stretch", hide_index=True)
         with tabs[4]:
             df_m = df_res[df_res['Lulus'] == '🔒 MANUAL']
             st.info("🔒 Indikator ini tidak bisa diisi dari Excel IDX standar. Perlu data real-time (Stockbit/RTI).")
-            st.dataframe(df_m[['No', 'Kelompok', 'Indikator', 'Status']], use_container_width=True, hide_index=True)
+            st.dataframe(df_m[['No', 'Kelompok', 'Indikator', 'Status']], width="stretch", hide_index=True)
         
         st.caption("⚠️ **Disclaimer:** Hasil dihitung otomatis. Data Bid/Offer/Foreign diambil dari file Excel lokal (jika tersedia). Indikator bertanda 🔒 harus dicek manual.")

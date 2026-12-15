@@ -52,4 +52,4 @@ display_df['PER'] = display_df['PER'].apply(lambda x: f"{x:.2f}" if x > 0 else "
 display_df['PBV'] = display_df['PBV'].apply(lambda x: f"{x:.2f}" if x > 0 else "N/A")
 display_df['ROE'] = display_df['ROE'].apply(lambda x: f"{x*100:.2f}%" if pd.notnull(x) else "N/A")
 
-st.dataframe(display_df[['Ticker', 'Nama', 'Sektor', 'Harga', 'PER', 'PBV', 'ROE', 'Market Cap']], use_container_width=True, hide_index=True)
+st.dataframe(display_df[['Ticker', 'Nama', 'Sektor', 'Harga', 'PER', 'PBV', 'ROE', 'Market Cap']], width="stretch", hide_index=True)

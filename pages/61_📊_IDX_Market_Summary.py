@@ -19,7 +19,7 @@ with col2:
     st.caption(f"📅 Tanggal dipilih: **{selected_date.strftime('%d %b %Y')}**")
 with col3:
     st.markdown("<br>", unsafe_allow_html=True)
-    tombol = st.button("🔍 Tampilkan Data", type="primary", use_container_width=True)
+    tombol = st.button("🔍 Tampilkan Data", type="primary", width="stretch")
 
 # --- API CALL ---
 @st.cache_data(ttl=300)
@@ -207,28 +207,28 @@ if tombol:
             cols = ['StockCode', 'StockName', 'Close', 'Change', 'Persen', 'Volume']
             display = gainers[[c for c in cols if c in gainers.columns]].copy()
             display.insert(0, '#', range(1, len(display) + 1))
-            st.dataframe(style_table(display), use_container_width=True, hide_index=True)
+            st.dataframe(style_table(display), width="stretch", hide_index=True)
         
         with tab2:
             st.markdown("### 📉 Top 10 Losers")
             cols = ['StockCode', 'StockName', 'Close', 'Change', 'Persen', 'Volume']
             display = losers[[c for c in cols if c in losers.columns]].copy()
             display.insert(0, '#', range(1, len(display) + 1))
-            st.dataframe(style_table(display), use_container_width=True, hide_index=True)
+            st.dataframe(style_table(display), width="stretch", hide_index=True)
         
         with tab3:
             st.markdown("### 📊 Most Active by Volume")
             cols = ['StockCode', 'StockName', 'Close', 'Persen', 'Volume']
             display = active_vol[[c for c in cols if c in active_vol.columns]].copy()
             display.insert(0, '#', range(1, len(display) + 1))
-            st.dataframe(style_table(display), use_container_width=True, hide_index=True)
+            st.dataframe(style_table(display), width="stretch", hide_index=True)
         
         with tab4:
             st.markdown("### 💰 Most Active by Value")
             cols = ['StockCode', 'StockName', 'Close', 'Persen', 'Value']
             display = active_val[[c for c in cols if c in active_val.columns]].copy()
             display.insert(0, '#', range(1, len(display) + 1))
-            st.dataframe(style_table(display), use_container_width=True, hide_index=True)
+            st.dataframe(style_table(display), width="stretch", hide_index=True)
         
         st.divider()
         st.caption(f"📅 Data untuk {actual_date.strftime('%d %b %Y')} | Sumber: {source} | Total: {total} saham")

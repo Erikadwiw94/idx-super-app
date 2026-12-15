@@ -167,4 +167,4 @@ with st.spinner(f"Menarik data {ticker_input}..."):
     st.write("### Tabel Lengkap Indikator (5 Baris Terakhir)")
     cols_to_show = ['Open', 'High', 'Low', 'Close', 'Volume'] + [c for c in df.columns if c.startswith(('SMA_', 'EMA_', 'RSI_', 'MACD', 'BB', 'ATR'))]
     cols_to_show = [c for c in cols_to_show if c in df.columns]
-    st.dataframe(df[cols_to_show].tail(5).style.format(precision=2), use_container_width=True)
+    st.dataframe(df[cols_to_show].tail(5).style.format(precision=2), width="stretch")

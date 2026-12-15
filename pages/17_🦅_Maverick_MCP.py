@@ -87,7 +87,7 @@ if selected_tool:
             wajib = "✅ Ya" if k in required_params else "❌ Tidak"
             schema_rows.append({"Parameter": k, "Tipe": tipe, "Wajib?": wajib, "Deskripsi": desc})
         
-        st.dataframe(pd.DataFrame(schema_rows), hide_index=True, use_container_width=True)
+        st.dataframe(pd.DataFrame(schema_rows), hide_index=True, width="stretch")
     else:
         st.info("Tool ini tidak membutuhkan parameter khusus.")
 
@@ -137,7 +137,7 @@ if selected_tool:
                     
                     idx += 1
             
-        submit = st.form_submit_button("🚀 Jalankan Tool", type="primary", use_container_width=True)
+        submit = st.form_submit_button("🚀 Jalankan Tool", type="primary", width="stretch")
 
     # --- 3. HASIL EKSEKUSI ---
     if submit:
@@ -178,10 +178,10 @@ if selected_tool:
                                 fig = go.Figure()
                                 fig.add_trace(go.Scatter(x=df.index, y=df['Close'], mode='lines', name='Close Price', line=dict(color='blue')))
                                 fig.update_layout(height=400, margin=dict(l=0, r=0, t=30, b=0), xaxis_rangeslider_visible=False)
-                                st.plotly_chart(fig, use_container_width=True)
+                                st.plotly_chart(fig, width="stretch")
                             
                             st.markdown("### 📋 Tabel Data")
-                            st.dataframe(df, use_container_width=True)
+                            st.dataframe(df, width="stretch")
                             
                         else:
                             st.success("✅ Berhasil!")

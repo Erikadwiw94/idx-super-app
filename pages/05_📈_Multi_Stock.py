@@ -124,7 +124,7 @@ if st.button("🔍 Analisis Multi-Saham", type="primary"):
         
         fig.update_layout(height=400, xaxis_title="Tanggal", yaxis_title="Index (Awal=100)", 
                           margin=dict(l=20, r=20, t=20, b=20), hovermode='x unified')
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         # --- 2. RETURN COMPARISON ---
         st.subheader("💰 Perbandingan Return")
@@ -157,7 +157,7 @@ if st.button("🔍 Analisis Multi-Saham", type="primary"):
                 .format({"Harga Awal": "Rp {:,.0f}", "Harga Akhir": "Rp {:,.0f}", 
                          "Total Return (%)": "{:+.2f}%", "Volatilitas (%)": "{:.2f}%", "Max Drawdown (%)": "{:.2f}%"})
                 .map(color_return, subset=["Total Return (%)", "Max Drawdown (%)"]),
-            use_container_width=True, hide_index=True
+            width="stretch", hide_index=True
         )
 
         # --- 3. KORELASI ---
@@ -175,7 +175,7 @@ if st.button("🔍 Analisis Multi-Saham", type="primary"):
                 labels=dict(color="Korelasi")
             )
             fig_corr.update_layout(height=400, margin=dict(l=20, r=20, t=20, b=20))
-            st.plotly_chart(fig_corr, use_container_width=True)
+            st.plotly_chart(fig_corr, width="stretch")
             
             st.caption("💡 **Tips:** Korelasi mendekati +1 = bergerak searah. Mendekati -1 = berlawanan. Mendekati 0 = tidak berhubungan.")
 
@@ -190,12 +190,12 @@ if st.button("🔍 Analisis Multi-Saham", type="primary"):
                         low=df['Low'].tail(30), close=df['Close'].tail(30), name=t
                     )])
                     fig_ind.update_layout(height=300, xaxis_rangeslider_visible=False, margin=dict(l=20, r=20, t=20, b=20))
-                    st.plotly_chart(fig_ind, use_container_width=True)
+                    st.plotly_chart(fig_ind, width="stretch")
                 with c2:
                     st.dataframe(
                         df[['Open', 'High', 'Low', 'Close', 'Volume']].tail(5).style.format({
                             "Open": "Rp {:,.0f}", "High": "Rp {:,.0f}", "Low": "Rp {:,.0f}",
                             "Close": "Rp {:,.0f}", "Volume": "{:,.0f}"
                         }),
-                        use_container_width=True
+                        width="stretch"
                     )

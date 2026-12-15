@@ -98,7 +98,7 @@ with col2:
     period = st.selectbox("Periode Data:", ["3mo", "6mo", "1y", "2y"], index=2)
 with col3:
     st.markdown("<br>", unsafe_allow_html=True)
-    tombol = st.button("🔍 Analyze All Indicators", type="primary", use_container_width=True)
+    tombol = st.button("🔍 Analyze All Indicators", type="primary", width="stretch")
 
 st.divider()
 
@@ -442,7 +442,7 @@ if tombol:
         
         with tabs[len(categories)]:
             st.markdown("### 🎯 Ringkasan Semua Indikator")
-            st.dataframe(df_results[["Kategori", "Indikator", "Nilai", "Sinyal", "Status"]], use_container_width=True, hide_index=True)
+            st.dataframe(df_results[["Kategori", "Indikator", "Nilai", "Sinyal", "Status"]], width="stretch", hide_index=True)
             
             csv = df_results.to_csv(index=False).encode('utf-8')
             st.download_button(

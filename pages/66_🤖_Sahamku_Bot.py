@@ -42,7 +42,7 @@ with tab2:
             selected_table = st.selectbox("Pilih Tabel untuk dilihat:", tables['name'].tolist())
             if selected_table:
                 df = pd.read_sql_query(f"SELECT * FROM {selected_table} LIMIT 100", conn)
-                st.dataframe(df, use_container_width=True)
+                st.dataframe(df, width="stretch")
                 st.caption(f"Menampilkan 100 baris pertama dari tabel `{selected_table}`.")
             conn.close()
         except Exception as e:
