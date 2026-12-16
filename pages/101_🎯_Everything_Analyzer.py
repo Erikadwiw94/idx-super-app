@@ -583,7 +583,7 @@ m[2].metric("🎯 Screener 74", f"{screener_pass}/{screener_total}" if screener_
 m[3].metric("💰 Fundamental", f"{sum(1 for v in fund.values() if v is not None)}/17")
 m[4].metric("🗄️ Bandarmology", f"{sum(1 for v in band.values() if v is not None)}/10")
 
-st.progress(min(100, screener_pass / screener_total * 100) if screener_total else 0)
+st.progress(min(1.0, screener_pass / screener_total) if screener_total else 0.0)
 st.caption(f"📅 Harga: {df_p.index[-1].strftime('%Y-%m-%d')} • Berita: {len(news)} artikel • DB: {'✅' if db_row else '❌'}")
 
 # ===== TABS =====
