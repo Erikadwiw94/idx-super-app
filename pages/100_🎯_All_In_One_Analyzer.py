@@ -1,37 +1,57 @@
-"""All-in-One Stock Analyzer — satu input ticker, semua kategori indikator."""
+"""101_Everything_Analyzer — ALL indicators including NaN."""
 import streamlit as st
 import yfinance as yf
 import pandas as pd
 import numpy as np
 import sqlite3
+import os
+import glob
+import inspect
 from datetime import datetime
 from curl_cffi import requests as curl_requests
 
-st.set_page_config(page_title="All-in-One Analyzer", page_icon="🎯", layout="wide")
-st.title("🎯 All-in-One Stock Analyzer")
-st.caption("Satu input → semua kategori: Teknikal, Fundamental, Bandarmology, Sentiment, Risk, Context")
+st.set_page_config(page_title="All-In-One Stock Analyzer", page_icon="🎯", layout="wide")
+st.title("🎯 All-In-One Stock Analyzer")
+st.caption("Satu input ticker → SEMUA indikator (370+ TA, 62 CDL, 74 Screener, Fundamental, Bandarmology, Sentiment, Risk, Context, Pivot) + Total Score")
 
 DB = "/home/server/idx-super-app/stock_data.db"
+DATA_DIR = "/home/server/idx-super-app/data"
 
-col1, col2 = st.columns([3, 1])
-ticker = col1.text_input("Kode Saham (tanpa .JK):", value="BBCA", key="aio_tk").upper()
-analyze = col2.button("🚀 Analisis Semua", type="primary", width="stretch")
+col1, col2, col3 = st.columns([3, 1, 1])
+ticker = col1.text_input("Kode Saham (tanpa .JK):", value="BBCA", key="ev3_tk").upper()
+show_nan = col2.checkbox("Tampilkan NaN", value=True, key="ev3_nan")
+analyze = col3.button("🚀 Analisis Semua", type="primary", width="stretch")
 
-if not analyze and "aio_last_tk" not in st.session_state:
+if not analyze and "ev3_last_tk" not in st.session_state:
     st.info("👆 Masukkan kode saham lalu klik **Analisis Semua**")
     st.stop()
 
 if analyze:
-    st.session_state.aio_last_tk = ticker
+    st.session_state.ev3_last_tk = ticker
 else:
-    ticker = st.session_state.get("aio_last_tk", ticker)
+    ticker = st.session_state.get("ev3_last_tk", ticker)
 
 tk_jk = f"{ticker}.JK"
 
-@st.cache_data(ttl=300, show_spinner=False)
+# ===== CACHE HELPERS =====
+@st.cache_data(ttl=600, show_spinner=False)
 def fetch_prices(tk):
     try:
-        df = yf.Ticker(tk).history(period="1y", auto_adjust=False)
+        s = curl_requests.Session(impersonate="chrome110")
+        df = yf.Ticker(tk, session=s).history(period="1y", auto_adjust=False)
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        df = df.dropna(subset=["Close"])
+        if df is not None and len(df) > 0:
+            return df
+    except Exception:
+        pass
+    try:
+        s = curl_requests.Session(impersonate="chrome110")
+        df = yf.download(tk, period="1y", progress=False, auto_adjust=False, session=s)
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        df = df.dropna(subset=["Close"])
         if df is not None and len(df) > 0:
             return df
     except Exception:
@@ -40,428 +60,1094 @@ def fetch_prices(tk):
         df = yf.download(tk, period="1y", progress=False, auto_adjust=False)
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
-        return df
+        df = df.dropna(subset=["Close"])
+        if df is not None and len(df) > 0:
+            return df
     except Exception:
-        return pd.DataFrame()
+        pass
+    return pd.DataFrame()
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
 def fetch_info(tk):
     try:
-        return yf.Ticker(tk).info or {}
+        info_ = yf.Ticker(tk).info
+        return info_ if isinstance(info_, dict) else {}
     except Exception:
         return {}
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
 def fetch_news(tk):
     try:
         return yf.Ticker(tk).news or []
     except Exception:
         return []
 
-@st.cache_data(ttl=300, show_spinner=False)
-def fetch_db_latest(ticker):
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_db_latest(tk):
     try:
         conn = sqlite3.connect(DB)
-        df = pd.read_sql(
-            "SELECT * FROM uploaded_prices WHERE ticker = ? ORDER BY date DESC LIMIT 1",
-            conn, params=(ticker,)
-        )
+        df = pd.read_sql("SELECT * FROM uploaded_prices WHERE ticker = ? ORDER BY date DESC LIMIT 1", conn, params=(tk,))
         conn.close()
-        if not df.empty:
-            return df.iloc[0].to_dict()
+        return df.iloc[0].to_dict() if not df.empty else {}
+    except Exception:
+        return {}
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_master_table():
+    try:
+        files = sorted(glob.glob(os.path.join(DATA_DIR, "*.xlsx")))
+        if not files:
+            return {}
+        latest = files[-1]
+        xls = pd.ExcelFile(latest)
+        for sheet in xls.sheet_names:
+            try:
+                df = pd.read_excel(latest, sheet_name=sheet)
+                cols_lower = [str(c).lower() for c in df.columns]
+                if any('ticker' in c or 'stockcode' in c or 'kode' in c for c in cols_lower):
+                    df.columns = [str(c).strip().lower().replace(" ", "").replace("_", "") for c in df.columns]
+                    tcol = next((c for c in df.columns if c in ['stockcode', 'kode', 'code', 'ticker', 'kodesaham']), None)
+                    if tcol:
+                        return {str(r[tcol]).strip().upper(): r.to_dict()
+                                for _, r in df.iterrows() if pd.notna(r[tcol])}
+            except Exception:
+                continue
     except Exception:
         pass
     return {}
 
+# ===== FULL TA CATALOG =====
+FALLBACK_CATS = {
+    "Momentum": ["rsi", "macd", "stoch", "stochrsi", "cci", "willr", "roc", "mom", "tsi", "cmo", "bop", "kst", "trix", "dpo", "ppo", "apo", "ao", "coppock", "vosc", "pgo", "inertia", "kdj", "rsx", "brar", "cti", "er", "qqe", "smi", "slope"],
+    "Overlap": ["sma", "ema", "wma", "hma", "dema", "tema", "trima", "t3", "kama", "alma", "vwma", "vwap", "vidya", "zlma", "mcgd", "ichimoku", "supertrend", "psar", "rma", "linreg"],
+    "Volatility": ["bbands", "atr", "natr", "kc", "donchian", "true_range", "pdist", "massi", "chandelier_exit", "hwc", "ui", "thermo"],
+    "Volume": ["obv", "ad", "adosc", "cmf", "mfi", "eom", "efi", "kvo", "pvt", "pvr", "pvi", "nvi"],
+    "Trend": ["adx", "aroon", "chop", "dcs", "decay", "decreasing", "dmi", "increasing", "long_run", "qstick", "short_run", "tsignals", "vortex", "vhf", "xsignals", "amat"],
+    "Statistics": ["entropy", "kurtosis", "mad", "median", "quantile", "skew", "stdev", "variance", "zscore"],
+    "Cycles": ["ebsw", "htk", "reflect", "sine"],
+}
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_all_ta_full(tk):
+    try:
+        import pandas_ta_classic as ta
+    except ImportError:
+        return {"_error": "Install: pip install pandas_ta_classic"}
+
+    df = fetch_prices(tk)
+    if df is None or df.empty:
+        return {"_error": "No price data"}
+
+    df = df.copy()
+    o, h, l, c, v = df["Open"], df["High"], df["Low"], df["Close"], df["Volume"]
+    results = {}
+    errors = []
+    called = set()
+
+    # Try ta.Category first
+    cat_dict = getattr(ta, "Category", None)
+    if not (cat_dict and isinstance(cat_dict, dict)):
+        cat_dict = FALLBACK_CATS
+
+    for cat_name, inds in cat_dict.items():
+        if cat_name.lower() == "candles":
+            continue
+        # inds can be dict (from ta.Category) or list (from FALLBACK)
+        if isinstance(inds, dict):
+            pairs = [(n, f) for n, f in inds.items()]
+        elif isinstance(inds, list):
+            pairs = [(n, getattr(ta, n, None)) for n in inds]
+        else:
+            continue
+
+        for ind_name, ind_func in pairs:
+            if ind_func is None or not callable(ind_func):
+                continue
+            try:
+                sig = inspect.signature(ind_func)
+                args = []
+                for pname in sig.parameters:
+                    if pname in ("open_", "open"):
+                        args.append(o)
+                    elif pname == "high":
+                        args.append(h)
+                    elif pname == "low":
+                        args.append(l)
+                    elif pname == "close":
+                        args.append(c)
+                    elif pname == "volume":
+                        args.append(v)
+                try:
+                    res = ind_func(*args)
+                except TypeError:
+                    try:
+                        res = ind_func(c)
+                    except Exception:
+                        continue
+                except Exception:
+                    continue
+
+                if res is None:
+                    continue
+                if isinstance(res, (pd.DataFrame, pd.Series)) and res.empty:
+                    continue
+
+                prefix = f"{cat_name[:3].upper()}.{ind_name.upper()}"
+                called.add(ind_name)
+
+                if isinstance(res, pd.DataFrame):
+                    for col in res.columns:
+                        try:
+                            val = res[col].iloc[-1]
+                            results[f"{prefix}.{col}"] = None if pd.isna(val) else float(val)
+                        except Exception:
+                            results[f"{prefix}.{col}"] = None
+                elif isinstance(res, pd.Series):
+                    try:
+                        val = res.iloc[-1]
+                        results[prefix] = None if pd.isna(val) else float(val)
+                    except Exception:
+                        results[prefix] = None
+                elif isinstance(res, (int, float, np.number)):
+                    results[prefix] = float(res)
+            except Exception as e:
+                errors.append(f"{ind_name}: {str(e)[:40]}")
+
+    # Add indicator name variants (RSI_14, RSI_5, etc.) by explicit call
+    try:
+        for ln in [5, 10, 14, 20, 30]:
+            if hasattr(ta, "rsi"):
+                r = ta.rsi(c, length=ln)
+                if r is not None and not r.dropna().empty:
+                    v_ = r.iloc[-1]
+                    results[f"MOM.RSI_{ln}"] = None if pd.isna(v_) else float(v_)
+        for ln in [5, 10, 20, 50, 100, 200]:
+            if hasattr(ta, "sma"):
+                s = ta.sma(c, length=ln)
+                if s is not None and not s.dropna().empty:
+                    v_ = s.iloc[-1]
+                    results[f"OVL.SMA_{ln}"] = None if pd.isna(v_) else float(v_)
+        for ln in [5, 10, 12, 20, 26, 50]:
+            if hasattr(ta, "ema"):
+                e = ta.ema(c, length=ln)
+                if e is not None and not e.dropna().empty:
+                    v_ = e.iloc[-1]
+                    results[f"OVL.EMA_{ln}"] = None if pd.isna(v_) else float(v_)
+        for ln in [10, 14, 20]:
+            if hasattr(ta, "adx"):
+                a = ta.adx(h, l, c, length=ln)
+                if a is not None and not a.dropna().empty:
+                    results[f"TRD.ADX_{ln}"] = None if pd.isna(a.iloc[-1, 0]) else float(a.iloc[-1, 0])
+        for ln in [14]:
+            if hasattr(ta, "atr"):
+                at = ta.atr(h, l, c, length=ln)
+                if at is not None and not at.dropna().empty:
+                    results[f"VOL.ATR_{ln}"] = None if pd.isna(at.iloc[-1]) else float(at.iloc[-1])
+    except Exception:
+        pass
+
+    results["_errors"] = errors[:15] if errors else None
+    results["_count"] = len([k for k in results if not k.startswith("_")])
+    return results
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_cdl(tk):
+    try:
+        import pandas_ta_classic as ta
+    except ImportError:
+        return {"_error": "Install pandas_ta_classic"}
+
+    df = fetch_prices(tk)
+    if df is None or df.empty:
+        return {}
+
+    results = {}
+    try:
+        cdl = ta.cdl_pattern(df["Open"], df["High"], df["Low"], df["Close"], name="all")
+        if cdl is not None and not cdl.empty:
+            for col in cdl.columns:
+                try:
+                    val = cdl[col].iloc[-1]
+                    results[f"CDL.{col}"] = None if pd.isna(val) else float(val)
+                except Exception:
+                    results[f"CDL.{col}"] = None
+    except Exception as e:
+        results["_error"] = str(e)[:60]
+    return results
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_stat_risk(tk):
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 30:
+        return {}
+
+    c = df["Close"]
+    rets = c.pct_change().dropna()
+    results = {}
+
+    # Statistical
+    try:
+        results["STAT.Mean_Return"] = float(rets.mean())
+        results["STAT.Median_Return"] = float(rets.median())
+        results["STAT.Std_Return"] = float(rets.std())
+        results["STAT.Skew"] = float(rets.skew()) if len(rets) > 3 else None
+        results["STAT.Kurtosis"] = float(rets.kurtosis()) if len(rets) > 3 else None
+        results["STAT.Q25_Price"] = float(c.quantile(0.25))
+        results["STAT.Q50_Price"] = float(c.quantile(0.50))
+        results["STAT.Q75_Price"] = float(c.quantile(0.75))
+        results["STAT.Zscore_Price"] = float((c.iloc[-1] - c.mean()) / c.std()) if c.std() > 0 else None
+    except Exception:
+        pass
+
+    # Risk
+    try:
+        ann_ret = rets.mean() * 252
+        ann_vol = rets.std() * np.sqrt(252)
+        rf = 0.05
+        results["RISK.Annual_Return_%"] = float(ann_ret * 100)
+        results["RISK.Annual_Vol_%"] = float(ann_vol * 100)
+        results["RISK.Sharpe"] = float((ann_ret - rf) / ann_vol) if ann_vol > 0 else None
+        downside = rets[rets < 0].std() * np.sqrt(252)
+        results["RISK.Sortino"] = float((ann_ret - rf) / downside) if downside > 0 else None
+        cm = c.cummax()
+        dd = (c - cm) / cm
+        max_dd = abs(dd.min())
+        results["RISK.Max_Drawdown_%"] = float(dd.min() * 100)
+        results["RISK.Calmar"] = float(ann_ret / max_dd) if max_dd > 0 else None
+        try:
+            var95 = np.percentile(rets, 5)
+            cvar95 = rets[rets <= var95].mean()
+            results["RISK.VaR_95_%"] = float(var95 * 100)
+            results["RISK.CVaR_95_%"] = float(cvar95 * 100)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+    # Beta/Alpha vs IHSG
+    try:
+        ihsg = yf.Ticker("^JKSE").history(period="1y", auto_adjust=False)
+        if not ihsg.empty:
+            ir = ihsg["Close"].pct_change().dropna()
+            common = rets.index.intersection(ir.index)
+            if len(common) > 30:
+                sr = rets.loc[common]
+                ir2 = ir.loc[common]
+                cov = np.cov(sr, ir2)[0][1]
+                var_i = ir2.var()
+                beta = cov / var_i if var_i > 0 else None
+                alpha = ((sr.mean() - beta * ir2.mean()) * 252) if beta is not None else None
+                corr = sr.corr(ir2)
+                te = (sr - ir2).std() * np.sqrt(252)
+                er = (sr.mean() - ir2.mean()) * 252
+                results["RISK.Beta_IHSG"] = float(beta) if beta is not None else None
+                results["RISK.Alpha_Annual_%"] = float(alpha * 100) if alpha is not None else None
+                results["RISK.Corr_IHSG"] = float(corr) if not pd.isna(corr) else None
+                results["RISK.Info_Ratio"] = float(er / te) if te > 0 else None
+    except Exception:
+        pass
+
+    return results
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_pivot_sr_vwap(tk):
+    df = fetch_prices(tk)
+    if df is None or df.empty:
+        return {}
+
+    results = {}
+    h, l, c, v = df["High"], df["Low"], df["Close"], df["Volume"]
+
+    if len(df) >= 2:
+        prev = df.iloc[-2]
+        pp = (prev["High"] + prev["Low"] + prev["Close"]) / 3
+        results["PIVOT.PP"] = float(pp)
+        results["PIVOT.R1"] = float(2 * pp - prev["Low"])
+        results["PIVOT.R2"] = float(pp + (prev["High"] - prev["Low"]))
+        results["PIVOT.R3"] = float(prev["High"] + 2 * (pp - prev["Low"]))
+        results["PIVOT.S1"] = float(2 * pp - prev["High"])
+        results["PIVOT.S2"] = float(pp - (prev["High"] - prev["Low"]))
+        results["PIVOT.S3"] = float(prev["Low"] - 2 * (prev["High"] - pp))
+
+    for w in [20, 50, 100]:
+        if len(df) >= w:
+            results[f"SR.Support_{w}d"] = float(df["Low"].rolling(w).min().iloc[-1])
+            results[f"SR.Resistance_{w}d"] = float(df["High"].rolling(w).max().iloc[-1])
+
+    if len(v) > 0:
+        typical = (h + l + c) / 3
+        vwap = (typical * v).cumsum() / v.cumsum()
+        results["CTX.VWAP"] = float(vwap.iloc[-1])
+        results["CTX.Price_vs_VWAP_%"] = float((c.iloc[-1] - vwap.iloc[-1]) / vwap.iloc[-1] * 100)
+
+    if len(v) >= 20:
+        avg_v = v.rolling(20).mean().iloc[-1]
+        results["CTX.RVOL_20d"] = float(v.iloc[-1] / avg_v) if avg_v > 0 else None
+
+    return results
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_extended_fundamental(tk, info, last_price):
+    results = {}
+
+    def g(k):
+        if not isinstance(info, dict):
+            return None
+        v = info.get(k)
+        if v is None:
+            return None
+        if isinstance(v, pd.Series):
+            if v.empty: return None
+            try: v = v.iloc[0]
+            except Exception: return None
+        if isinstance(v, (list, tuple)):
+            if not v: return None
+            v = v[0]
+        if hasattr(v, "item") and not isinstance(v, (int, float, str, bool)):
+            try: v = v.item()
+            except (ValueError, TypeError): pass
+        try:
+            if pd.isna(v): return None
+        except (TypeError, ValueError): pass
+        try:
+            if v in (None, 0, "None", "", 0.0, "nan", "N/A"): return None
+        except TypeError: pass
+        return v
+
+    results["PER"] = g("trailingPE")
+    results["Forward_PE"] = g("forwardPE")
+    results["PEG"] = g("pegRatio")
+    results["PBV"] = g("priceToBook")
+    results["EV_EBITDA"] = g("enterpriseToEbitda")
+    results["EV_Revenue"] = g("enterpriseToRevenue")
+    results["PS_Ratio"] = g("priceToSalesTrailing12Months")
+    _roe = g("returnOnEquity"); results["ROE_%"] = (_roe * 100) if _roe else None
+    _roa = g("returnOnAssets"); results["ROA_%"] = (_roa * 100) if _roa else None
+    _roic = g("returnOnCapital"); results["ROIC_%"] = (_roic * 100) if _roic else None
+    results["EPS"] = g("trailingEps")
+    results["Forward_EPS"] = g("forwardEps")
+    results["Book_Value"] = g("bookValue")
+    results["DER"] = g("debtToEquity")
+    results["Market_Cap"] = g("marketCap")
+    results["Enterprise_Value"] = g("enterpriseValue")
+    _dy = g("dividendYield"); results["Div_Yield_%"] = (_dy * 100) if _dy else None
+    results["Payout_Ratio"] = g("payoutRatio")
+    _rg = g("revenueGrowth"); results["Revenue_Growth_%"] = (_rg * 100) if _rg else None
+    _eg = g("earningsGrowth"); results["Earnings_Growth_%"] = (_eg * 100) if _eg else None
+    _pm = g("profitMargins"); results["Profit_Margin_%"] = (_pm * 100) if _pm else None
+    _om = g("operatingMargins"); results["Operating_Margin_%"] = (_om * 100) if _om else None
+    _gm = g("grossMargins"); results["Gross_Margin_%"] = (_gm * 100) if _gm else None
+    results["Current_Ratio"] = g("currentRatio")
+    results["Quick_Ratio"] = g("quickRatio")
+    results["FCF"] = g("freeCashflow")
+    results["Operating_CF"] = g("operatingCashflow")
+    results["Total_Cash"] = g("totalCash")
+    results["Total_Debt"] = g("totalDebt")
+    results["Total_Revenue"] = g("totalRevenue")
+    results["Gross_Profit"] = g("grossProfits")
+    results["EBITDA"] = g("ebitda")
+    results["Net_Income"] = g("netIncomeToCommon")
+    results["Beta"] = g("beta")
+    results["52W_High"] = g("fiftyTwoWeekHigh")
+    results["52W_Low"] = g("fiftyTwoWeekLow")
+    results["50D_Avg"] = g("fiftyDayAverage")
+    results["200D_Avg"] = g("twoHundredDayAverage")
+    results["Shares_Outstanding"] = g("sharesOutstanding")
+    results["Float_Shares"] = g("floatShares")
+    _hi = g("heldPercentInsiders"); results["Held_%_Insiders"] = (_hi * 100) if _hi else None
+    _hinst = g("heldPercentInstitutions"); results["Held_%_Institutions"] = (_hinst * 100) if _hinst else None
+    results["Short_Ratio"] = g("shortRatio")
+    results["Avg_Volume"] = g("averageVolume")
+    results["Sector"] = g("sector")
+    results["Industry"] = g("industry")
+
+    eps = g("trailingEps")
+    bv = g("bookValue")
+
+    if eps and bv and eps > 0 and bv > 0:
+        results["Graham_Number"] = float((22.5 * eps * bv) ** 0.5)
+        if last_price and last_price > 0:
+            results["Graham_MoS_%"] = float((results["Graham_Number"] - last_price) / results["Graham_Number"] * 100)
+
+    if eps and last_price and eps > 0:
+        results["Earnings_Yield_%"] = float(eps / last_price * 100)
+
+    fcf = g("freeCashflow")
+    mcap = g("marketCap")
+    if fcf and mcap and mcap > 0:
+        results["FCF_Yield_%"] = float(fcf / mcap * 100)
+
+    # DCF simple
+    if fcf and fcf > 0 and mcap and mcap > 0:
+        growth = g("earningsGrowth") or 0.05
+        growth = max(-0.10, min(0.30, growth))
+        discount = 0.10
+        terminal_g = 0.02
+
+        dcf_value = 0
+        for year in range(1, 6):
+            projected_fcf = fcf * ((1 + growth) ** year)
+            dcf_value += projected_fcf / ((1 + discount) ** year)
+        terminal = (fcf * ((1 + growth) ** 5) * (1 + terminal_g)) / (discount - terminal_g)
+        dcf_value += terminal / ((1 + discount) ** 5)
+
+        shares = g("sharesOutstanding")
+        if shares and shares > 0:
+            fair_price = dcf_value / shares
+            results["DCF_Fair_Value"] = float(fair_price)
+            if last_price and fair_price > 0:
+                results["DCF_MoS_%"] = float((fair_price - last_price) / fair_price * 100)
+
+    return results
+
+def compute_bandar(db_row):
+    if not db_row:
+        return {}
+
+    def num(x):
+        if x is None: return None
+        try:
+            if pd.isna(x): return None
+        except (TypeError, ValueError): pass
+        try: return float(x)
+        except (TypeError, ValueError): return None
+
+    band = {}
+    fb = num(db_row.get("foreign_buy"))
+    fs = num(db_row.get("foreign_sell"))
+    bid = num(db_row.get("bid"))
+    off = num(db_row.get("offer"))
+    band["Foreign_Buy"] = fb
+    band["Foreign_Sell"] = fs
+    band["Foreign_Net"] = (fb - fs) if (fb is not None and fs is not None) else None
+    band["Bid"] = bid
+    band["Offer"] = off
+    band["Bid_Volume"] = num(db_row.get("bid_volume"))
+    band["Offer_Volume"] = num(db_row.get("offer_volume"))
+    band["Spread_%"] = ((off - bid) / bid * 100) if (bid and off) else None
+    band["Frequency"] = num(db_row.get("frequency"))
+    band["Non_Regular_Volume"] = num(db_row.get("non_regular_volume"))
+    band["Non_Regular_Value"] = num(db_row.get("non_regular_value"))
+    band["Volume"] = num(db_row.get("volume"))
+    band["Value"] = num(db_row.get("value"))
+    band["DB_Date"] = db_row.get("date")
+    if band["Bid_Volume"] and band["Offer_Volume"] and band["Offer_Volume"] > 0:
+        band["Bid_Offer_Ratio"] = band["Bid_Volume"] / band["Offer_Volume"]
+    return band
+
+def compute_sentiment(news):
+    sent = {"News_Count": len(news)}
+    if news:
+        pos_w = {"naik", "growth", "positive", "profit", "bullish", "up", "menguat", "rally", "surge", "gain",
+                 "record", "strong", "beat", "outperform", "upgrade", "buy"}
+        neg_w = {"turun", "down", "loss", "bearish", "weak", "meleset", "fall", "decline", "crash", "drop",
+                 "cut", "downgrade", "sell", "risk", "concern", "miss"}
+        scores = []
+        for n in news[:30]:
+            t = (n.get("title") or "").lower()
+            if t:
+                p = sum(1 for w in pos_w if w in t)
+                ng = sum(1 for w in neg_w if w in t)
+                scores.append(p - ng)
+        if scores:
+            total = sum(scores)
+            sent["News_Sentiment_Score"] = total
+            sent["News_Sentiment_Label"] = "Bullish" if total > 0 else ("Bearish" if total < 0 else "Neutral")
+            sent["News_Positive_Count"] = sum(1 for s in scores if s > 0)
+            sent["News_Negative_Count"] = sum(1 for s in scores if s < 0)
+            sent["News_Neutral_Count"] = sum(1 for s in scores if s == 0)
+    return sent
+
+def evaluate_screener_extended(ticker, tk_jk, master_row, db_row, ta_data):
+    df_p = fetch_prices(tk_jk)
+    results = []
+    if df_p is None or df_p.empty:
+        return results
+    df_p = df_p.dropna(subset=["Close"]).copy()
+    if len(df_p) < 2:
+        return results
+
+    c = df_p["Close"]
+    h = df_p["High"]
+    l = df_p["Low"]
+    v = df_p["Volume"]
+    o = df_p["Open"]
+
+    last = float(c.iloc[-1])
+    prev_close = float(c.iloc[-2])
+    last_open = float(o.iloc[-1])
+    last_high = float(h.iloc[-1])
+    last_low = float(l.iloc[-1])
+    vol_last = float(v.iloc[-1])
+    vol_avg20 = float(v.rolling(20).mean().iloc[-1]) if len(v) >= 20 else vol_last
+    vol_prev = float(v.iloc[-2]) if len(v) > 1 else 0
+
+    remarks = master_row.get("remarks", "") if master_row else ""
+    freq = master_row.get("frequency") if master_row else 0
+    offer = master_row.get("offer") if master_row else None
+    bid = master_row.get("bid") if master_row else None
+    bid_vol = master_row.get("bid_volume") if master_row else None
+    off_vol = master_row.get("offer_volume") if master_row else None
+    fbuy = master_row.get("foreign_buy") if master_row else None
+    fsell = master_row.get("foreign_sell") if master_row else None
+    nonreg = master_row.get("non_regular_volume") if master_row else None
+    value = master_row.get("value") if master_row else None
+
+    def add(no, kat, ind, status, lulus, detail=""):
+        results.append({"No": no, "Kategori": kat, "Indikator": ind, "Status": status, "Lulus": lulus, "Detail": str(detail)})
+
+    def num(x):
+        if x is None: return None
+        try:
+            if pd.isna(x): return None
+        except (TypeError, ValueError): pass
+        try: return float(x)
+        except (TypeError, ValueError): return None
+
+    freq_n = num(freq)
+    offer_n = num(offer)
+    bid_n = num(bid)
+    bid_vol_n = num(bid_vol)
+    off_vol_n = num(off_vol)
+    fbuy_n = num(fbuy)
+    fsell_n = num(fsell)
+    nonreg_n = num(nonreg)
+    value_n = num(value)
+
+    rem_str = str(remarks).upper()
+    rem_bad = "X" in rem_str or "E" in rem_str
+    add(3, "Data Dasar", "Remarks tidak X/E", "Veto", "❌" if rem_bad else "✅", str(remarks)[:30] if remarks else "—")
+
+    if bid_vol_n is not None and off_vol_n is not None:
+        add(20, "Data Dasar", "Bid Vol > Offer Vol", "Veto",
+            "✅" if bid_vol_n > off_vol_n else "❌", f"{bid_vol_n:,.0f} vs {off_vol_n:,.0f}")
+    else:
+        add(20, "Data Dasar", "Bid Vol > Offer Vol", "Veto", "🔒", "Butuh data live")
+
+    if fbuy_n is not None and fsell_n is not None:
+        fnet = fbuy_n - fsell_n
+        add(25, "Data Dasar", "Foreign Net Buy", "Veto", "✅" if fnet > 0 else "❌", f"Net {fnet:+,.0f}")
+    else:
+        add(25, "Data Dasar", "Foreign Net Buy", "Veto", "🔒", "Butuh data live")
+
+    if bid_n and offer_n:
+        spread = (offer_n - bid_n) / bid_n * 100
+        add(68, "Closing", "Spread ≤ 0.5%", "Veto", "✅" if spread <= 0.5 else "❌", f"{spread:.2f}%")
+    else:
+        add(68, "Closing", "Spread ≤ 0.5%", "Veto", "🔒", "Butuh bid/offer")
+
+    rsi = None
+    for k, v_ in (ta_data or {}).items():
+        if "RSI" in k and "14" in k and isinstance(v_, (int, float)):
+            rsi = v_; break
+    if rsi is None:
+        for k, v_ in (ta_data or {}).items():
+            if "RSI" in k and isinstance(v_, (int, float)):
+                rsi = v_; break
+
+    if rsi is not None:
+        add(55, "Momentum", "RSI < 50 atau > 80 (Veto)", "Veto", "❌" if 50 <= rsi <= 80 else "✅", f"RSI {rsi:.1f}")
+    else:
+        add(55, "Momentum", "RSI < 50 atau > 80 (Veto)", "Veto", "🔒", "RSI tidak tersedia")
+
+    add(34, "Broker", "Big Acc > Big Dist", "Veto", "🔒", "Butuh broker live")
+    add(37, "Broker", "Bebas Broker Hama", "Veto", "🔒", "Butuh broker live")
+    add(66, "Closing", "Benteng Atas 15.25", "Veto", "🔒", "Butuh data real-time")
+    add(67, "Closing", "Net Flow 15m Positif", "Veto", "🔒", "Butuh data real-time")
+    add(69, "Closing", "Tidak Ada Ask Raksasa", "Veto", "🔒", "Butuh orderbook")
+
+    add(5, "Data Dasar", "Open Price > 0", "Wajib", "✅" if last_open > 0 else "❌", f"{last_open:.0f}")
+    add(8, "Data Dasar", "Close ≥ 95% High", "Wajib", "✅" if last >= 0.95 * last_high else "❌", f"C:{last:.0f}/H:{last_high:.0f}")
+    add(10, "Data Dasar", "Close > Open & > Prev", "Wajib",
+        "✅" if (last > last_open and last > prev_close) else "❌", f"C:{last:.0f} O:{last_open:.0f} P:{prev_close:.0f}")
+    change_pct = ((last - prev_close) / prev_close * 100) if prev_close else 0
+    add(11, "Data Dasar", "Selisih 0-12%", "Wajib", "✅" if 0 <= change_pct <= 12 else "❌", f"{change_pct:+.2f}%")
+    add(12, "Data Dasar", "Volume > Avg20 & > Kemarin", "Wajib",
+        "✅" if (vol_last > vol_avg20 and vol_last > vol_prev) else "❌",
+        f"{vol_last/vol_avg20:.2f}x avg" if vol_avg20 else "")
+
+    if value_n:
+        add(14, "Data Dasar", "Nilai Transaksi ≥ Rp 5 M", "Wajib",
+            "✅" if value_n >= 5_000_000_000 else "❌", f"Rp {value_n/1e9:.2f}B")
+    else:
+        add(14, "Data Dasar", "Nilai Transaksi ≥ Rp 5 M", "Wajib", "🔒", "—")
+
+    if offer_n and bid_n:
+        add(17, "Data Dasar", "Offer ≥ Close", "Wajib", "✅" if offer_n >= last else "❌", f"Offer {offer_n:.0f} vs Close {last:.0f}")
+    else:
+        add(17, "Data Dasar", "Offer ≥ Close", "Wajib", "🔒", "Butuh offer")
+
+    if nonreg_n is not None and vol_last:
+        nr_pct = nonreg_n / vol_last * 100
+        add(26, "Data Dasar", "Non-Reg Vol < 50%", "Wajib", "✅" if nr_pct < 50 else "❌", f"{nr_pct:.1f}%")
+    else:
+        add(26, "Data Dasar", "Non-Reg Vol < 50%", "Wajib", "🔒", "—")
+
+    add(29, "Filter", "Tidak Overbought 3 Hari (<20%)", "Wajib", "⚠️", "Belum diimplementasi")
+
+    ma20 = ma50 = ma60 = ma200 = None
+    for k, v_ in (ta_data or {}).items():
+        if "SMA" in k:
+            if ".20" in k or "_20" in k: ma20 = v_
+            if ".50" in k or "_50" in k: ma50 = v_
+            if ".60" in k or "_60" in k: ma60 = v_
+            if ".200" in k or "_200" in k: ma200 = v_
+
+    if ma20 is not None:
+        add(38, "Trend", "Close > MA20 & MA20 naik", "Wajib", "✅" if last > ma20 else "❌", f"C:{last:.0f} MA20:{ma20:.0f}")
+    else:
+        add(38, "Trend", "Close > MA20 & MA20 naik", "Wajib", "🔒", "MA20 tidak tersedia")
+
+    if ma20 and ma60:
+        add(39, "Trend", "MA5 > MA20 > MA60", "Wajib", "⚠️", f"MA20:{ma20:.0f} MA60:{ma60:.0f}")
+    if ma50 and ma200:
+        add(40, "Trend", "MA50 > MA200", "Wajib", "✅" if ma50 > ma200 else "❌", f"MA50:{ma50:.0f} MA200:{ma200:.0f}")
+    else:
+        add(40, "Trend", "MA50 > MA200", "Wajib", "🔒", "MA50/200 tidak tersedia")
+
+    adx = None
+    for k, v_ in (ta_data or {}).items():
+        if "ADX" in k and ("14" in k or k.endswith("ADX")):
+            adx = v_; break
+    if adx is not None:
+        add(42, "Trend", "ADX > 20", "Wajib/Ideal", "✅" if adx > 20 else "❌", f"ADX {adx:.1f}")
+    else:
+        add(42, "Trend", "ADX > 20", "Wajib/Ideal", "🔒", "—")
+
+    if rsi is not None:
+        add(54, "Momentum", "RSI 55-75", "Wajib", "✅" if 55 <= rsi <= 75 else "❌", f"RSI {rsi:.1f}")
+
+    macd_h = None
+    for k, v_ in (ta_data or {}).items():
+        if "MACDh" in k or "MACD_Hist" in k:
+            macd_h = v_; break
+    if macd_h is not None:
+        add(53, "Momentum", "MACD Bullish", "Wajib", "✅" if macd_h > 0 else "❌", f"Hist {macd_h:.4f}")
+    else:
+        add(53, "Momentum", "MACD Bullish", "Wajib", "🔒", "—")
+
+    add(30, "Broker", "Top Broker Net Buy", "Wajib", "🔒", "Butuh broker live")
+    add(35, "Bandarmology", "Bandar Value & Movement", "Wajib", "🔒", "Butuh broker live")
+    add(36, "Bandarmology", "Bandar Volume Lonjakan", "Wajib", "🔒", "Butuh broker live")
+    add(62, "Konfirmasi", "Close > VWAP", "Wajib", "⚠️", "Lihat tab Context")
+    add(64, "Konteks", "Korelasi Sektor Positif", "Wajib", "🔒", "Butuh data sektor")
+
+    add(9, "Data Dasar", "Low > Prev Close (Ideal)", "Ideal",
+        "✅" if last_low > prev_close else "❌", f"L:{last_low:.0f} P:{prev_close:.0f}")
+    if vol_avg20:
+        add(13, "Data Dasar", "Volume < 3x Avg (Moderasi)", "Ideal",
+            "✅" if vol_last < 3 * vol_avg20 else "❌", f"{vol_last/vol_avg20:.2f}x")
+    if freq_n:
+        add(15, "Data Dasar", "Frekuensi ≥ 500", "Ideal", "✅" if freq_n >= 500 else "❌", f"{freq_n:,.0f}")
+
+    dc_u = None
+    for k, v_ in (ta_data or {}).items():
+        if "DCU" in k or ("Donchian" in k and "U" in k):
+            dc_u = v_; break
+    if dc_u is not None:
+        add(49, "S&R", "Donchian Upper Breakout", "Ideal", "✅" if last > dc_u else "❌", f"C:{last:.0f} DCU:{dc_u:.0f}")
+    else:
+        add(49, "S&R", "Donchian Upper Breakout", "Ideal", "🔒", "—")
+
+    bb_width = None
+    for k, v_ in (ta_data or {}).items():
+        if "BBB" in k or "BBW" in k:
+            bb_width = v_; break
+    if bb_width is not None:
+        add(59, "Volatilitas", "Bollinger Bands Melebar", "Ideal", "✅" if bb_width > 0.05 else "❌", f"{bb_width*100:.2f}%")
+    else:
+        add(59, "Volatilitas", "Bollinger Bands Melebar", "Ideal", "🔒", "—")
+
+    atr = None
+    for k, v_ in (ta_data or {}).items():
+        if "ATR" in k and "NATR" not in k:
+            atr = v_; break
+    if atr is not None:
+        add(60, "Volatilitas", "ATR Meningkat", "Ideal", "⚠️", f"ATR {atr:.2f}")
+    else:
+        add(60, "Volatilitas", "ATR Meningkat", "Ideal", "🔒", "—")
+
+    add(51, "Candlestick", "Candlestick Bullish Primer", "Wajib/Ideal", "⚠️", "Lihat tab Candlestick")
+    add(71, "Eksekusi", "Pre-Opening Gap Up", "Final", "🔒", "Butuh data pre-open")
+    add(72, "Eksekusi", "Net Flow Pre-Opening", "Final", "🔒", "Butuh data pre-open")
+
+    return results
+
+def render_all(data, include_nan=True, height=500):
+    if not data:
+        st.info("Tidak ada data.")
+        return
+    rows = []
+    n_valid = 0
+    n_nan = 0
+    for k, v in data.items():
+        if k.startswith("_"):
+            continue
+        is_nan = False
+        if v is None:
+            is_nan = True
+        else:
+            try:
+                if isinstance(v, (int, float, np.number)) and pd.isna(v):
+                    is_nan = True
+            except (TypeError, ValueError):
+                pass
+            if isinstance(v, str) and v.strip().lower() in ("nan", "none", "null"):
+                is_nan = True
+
+        if is_nan:
+            n_nan += 1
+            if include_nan:
+                rows.append({"Indicator": k, "Value": "⚠️ NaN", "Status": "NaN"})
+        else:
+            n_valid += 1
+            if isinstance(v, (int, float, np.number)):
+                val = f"{float(v):,.4f}"
+            else:
+                val = str(v)
+            rows.append({"Indicator": k, "Value": val, "Status": "✅"})
+
+    if rows:
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, width="stretch", height=height)
+
+    st.caption(f"✅ {n_valid} valid · ⚠️ {n_nan} NaN · Total {n_valid + n_nan}")
+
+def compute_total_score(ta_data, fund_data, bandar_data, sentiment_data, stat_risk, screener, last_price):
+    """Weighted score 0-100: Teknikal 35% + Fundamental 30% + Bandar 15% + Sentiment 10% + Screener 10%."""
+    scores = {}
+
+    # === TECHNICAL SCORE (35%) ===
+    tech = 50
+    rsi = None
+    for k, v in (ta_data or {}).items():
+        if "RSI" in k and "14" in k and isinstance(v, (int, float)) and not pd.isna(v):
+            rsi = v; break
+    if rsi is None:
+        for k, v in (ta_data or {}).items():
+            if "RSI" in k and isinstance(v, (int, float)) and not pd.isna(v):
+                rsi = v; break
+    if rsi is not None:
+        if 40 <= rsi <= 70: tech += 15
+        elif 30 <= rsi < 40: tech += 10
+        elif rsi > 70: tech -= 10
+        else: tech += 5
+
+    macd_h = None
+    for k, v in (ta_data or {}).items():
+        kl = k.lower()
+        if ("macdh" in kl or "macd_hist" in kl) and isinstance(v, (int, float)) and not pd.isna(v):
+            macd_h = v; break
+    if macd_h is not None:
+        tech += 15 if macd_h > 0 else -10
+
+    adx = None
+    for k, v in (ta_data or {}).items():
+        if "ADX" in k and isinstance(v, (int, float)) and not pd.isna(v):
+            adx = v; break
+    if adx is not None:
+        tech += 10 if adx > 20 else -5
+
+    ma20 = ma50 = ma200 = None
+    for k, v in (ta_data or {}).items():
+        if "SMA" in k and isinstance(v, (int, float)) and not pd.isna(v):
+            kl = k.lower()
+            if ".20." in kl or kl.endswith("_20") or kl.endswith(".20"): ma20 = v
+            if ".50." in kl or kl.endswith("_50") or kl.endswith(".50"): ma50 = v
+            if ".200." in kl or kl.endswith("_200") or kl.endswith(".200"): ma200 = v
+    if last_price and ma20:
+        tech += 10 if last_price > ma20 else -5
+    if last_price and ma50:
+        tech += 10 if last_price > ma50 else -5
+    if last_price and ma20 and ma50 and ma200:
+        if last_price > ma20 > ma50 > ma200: tech += 10
+        elif last_price > ma50 > ma200: tech += 5
+
+    scores["technical"] = max(0, min(100, tech))
+
+    # === FUNDAMENTAL SCORE (30%) ===
+    fund = 50
+    def _g(k):
+        v = (fund_data or {}).get(k)
+        if v is None: return None
+        try:
+            if pd.isna(v): return None
+        except (TypeError, ValueError): pass
+        return v
+
+    per = _g("PER")
+    if per is not None:
+        if 0 < per < 10: fund += 15
+        elif per < 15: fund += 10
+        elif per > 25: fund -= 10
+
+    pbv = _g("PBV")
+    if pbv is not None:
+        if 0 < pbv < 1: fund += 10
+        elif pbv < 2: fund += 5
+        elif pbv > 3: fund -= 5
+
+    roe = _g("ROE_%")
+    if roe is not None:
+        if roe > 20: fund += 15
+        elif roe > 15: fund += 10
+        elif roe > 10: fund += 5
+        else: fund -= 5
+
+    graham_mos = _g("Graham_MoS_%")
+    if graham_mos is not None:
+        if graham_mos > 30: fund += 15
+        elif graham_mos > 0: fund += 5
+        else: fund -= 10
+
+    dcf_mos = _g("DCF_MoS_%")
+    if dcf_mos is not None:
+        if dcf_mos > 30: fund += 10
+        elif dcf_mos > 0: fund += 5
+        else: fund -= 10
+
+    div_y = _g("Div_Yield_%")
+    if div_y is not None and div_y > 3:
+        fund += 5
+
+    scores["fundamental"] = max(0, min(100, fund))
+
+    # === BANDARMOLOGY SCORE (15%) ===
+    band = 50
+    fnet = (bandar_data or {}).get("Foreign_Net")
+    if fnet is not None and not pd.isna(fnet):
+        band += 20 if fnet > 0 else -15
+    spread = (bandar_data or {}).get("Spread_%")
+    if spread is not None and not pd.isna(spread):
+        band += 15 if spread < 0.5 else -5
+    bid_ratio = (bandar_data or {}).get("Bid_Offer_Ratio")
+    if bid_ratio is not None and not pd.isna(bid_ratio):
+        band += 10 if bid_ratio > 1 else -5
+    scores["bandar"] = max(0, min(100, band))
+
+    # === SENTIMENT SCORE (10%) ===
+    sent = 50
+    ss = (sentiment_data or {}).get("News_Sentiment_Score")
+    if ss is not None and not pd.isna(ss):
+        if ss > 2: sent += 20
+        elif ss > 0: sent += 10
+        elif ss < -2: sent -= 20
+        elif ss < 0: sent -= 10
+    scores["sentiment"] = max(0, min(100, sent))
+
+    # === SCREENER SCORE (10%) ===
+    if screener:
+        veto_wajib = [r for r in screener if r.get("Status") in ("Veto", "Wajib")]
+        passed_vw = sum(1 for r in veto_wajib if r.get("Lulus") == "✅")
+        total_vw = sum(1 for r in veto_wajib if r.get("Lulus") in ("✅", "❌"))
+        scores["screener"] = max(0, min(100, int(passed_vw / total_vw * 100))) if total_vw > 0 else 50
+    else:
+        scores["screener"] = 50
+
+    weights = {"technical": 0.35, "fundamental": 0.30, "bandar": 0.15, "sentiment": 0.10, "screener": 0.10}
+    scores["total"] = int(round(sum(scores[k] * weights[k] for k in weights)))
+    return scores
+
+
+# ===== MAIN =====
 with st.spinner(f"Mengambil data {tk_jk}..."):
     df_p = fetch_prices(tk_jk)
     info = fetch_info(tk_jk)
     news = fetch_news(tk_jk)
     db_row = fetch_db_latest(ticker)
+    master = load_master_table()
+    master_row = master.get(ticker, {})
 
 if df_p is None or df_p.empty:
     st.error(f"❌ Tidak ada data harga untuk {tk_jk}.")
     st.stop()
 
 close = df_p["Close"].dropna()
-if len(close) < 2:
-    st.error("Data harga kurang.")
-    st.stop()
-
 last = float(close.iloc[-1])
-prev = float(close.iloc[-2])
-change_pct = (last - prev) / prev * 100 if prev else 0
+prev = float(close.iloc[-2]) if len(close) > 1 else last
+chg = ((last - prev) / prev * 100) if prev else 0
 
-# ===== TEKNIKAL =====
-indicators = {}
-try:
-    import ta
-    def safe(fn, *args):
-        try:
-            v = fn(*args)
-            if hasattr(v, "iloc"): v = v.iloc[-1]
-            return float(v) if v is not None and not pd.isna(v) else None
-        except Exception:
-            return None
+with st.spinner("Menghitung SEMUA indikator (~15-25 detik, cache 10 menit)..."):
+    ta_all = compute_all_ta_full(tk_jk)
+    cdl_all = compute_cdl(tk_jk)
+    stat_risk = compute_stat_risk(tk_jk)
+    pivot_sr = compute_pivot_sr_vwap(tk_jk)
+    fund_ext = compute_extended_fundamental(tk_jk, info, last)
+    bandar = compute_bandar(db_row)
+    sentiment = compute_sentiment(news)
+    screener = evaluate_screener_extended(ticker, tk_jk, master_row, db_row, ta_all)
 
-    indicators["RSI_14"] = safe(ta.momentum.rsi, close, 14)
-    indicators["MACD_line"] = safe(ta.trend.macd, close)
-    indicators["MACD_signal"] = safe(ta.trend.macd_signal, close)
-    indicators["MACD_hist"] = safe(ta.trend.macd_diff, close)
-    indicators["MA5"]   = float(close.rolling(5).mean().iloc[-1]) if len(close) >= 5 else None
-    indicators["MA20"]  = float(close.rolling(20).mean().iloc[-1]) if len(close) >= 20 else None
-    indicators["MA50"]  = float(close.rolling(50).mean().iloc[-1]) if len(close) >= 50 else None
-    indicators["MA60"]  = float(close.rolling(60).mean().iloc[-1]) if len(close) >= 60 else None
-    indicators["MA200"] = float(close.rolling(200).mean().iloc[-1]) if len(close) >= 200 else None
-    indicators["ADX_14"] = safe(ta.trend.adx, df_p["High"], df_p["Low"], close, 14)
-    indicators["BB_upper"] = safe(ta.volatility.bollinger_hband, close, 20)
-    indicators["BB_mid"]   = safe(ta.volatility.bollinger_mavg, close, 20)
-    indicators["BB_lower"] = safe(ta.volatility.bollinger_lband, close, 20)
-    indicators["ATR_14"] = safe(ta.volatility.average_true_range, df_p["High"], df_p["Low"], close, 14)
-    indicators["Stoch_K"] = safe(ta.momentum.stoch, df_p["High"], df_p["Low"], close, 14, 3)
-    indicators["Stoch_D"] = safe(ta.momentum.stoch_signal, df_p["High"], df_p["Low"], close, 14, 3, 3)
-    indicators["Williams_R"] = safe(ta.momentum.williams_r, df_p["High"], df_p["Low"], close, 14)
-    indicators["CCI_14"] = safe(ta.trend.cci, df_p["High"], df_p["Low"], close, 14)
-    indicators["ROC_10"] = safe(ta.momentum.roc, close, 10)
-    indicators["MFI_14"] = safe(ta.volume.money_flow_index, df_p["High"], df_p["Low"], close, df_p["Volume"], 14)
-    indicators["OBV"]    = safe(ta.volume.on_balance_volume, close, df_p["Volume"])
-    if len(df_p) >= 20:
-        vol_avg = float(df_p["Volume"].rolling(20).mean().iloc[-1])
-        indicators["Vol_Ratio_20d"] = float(df_p["Volume"].iloc[-1] / vol_avg) if vol_avg > 0 else None
-        indicators["Donchian_H_20"] = float(df_p["High"].rolling(20).max().iloc[-1])
-        indicators["Donchian_L_20"] = float(df_p["Low"].rolling(20).min().iloc[-1])
-        indicators["Support_20d"]    = float(df_p["Low"].rolling(20).min().iloc[-1])
-        indicators["Resistance_20d"] = float(df_p["High"].rolling(20).max().iloc[-1])
-    returns = close.pct_change().dropna()
-    if len(returns) > 20:
-        indicators["Volatility_annual_%"] = float(returns.std() * np.sqrt(252) * 100)
-        indicators["Sharpe_approx"] = float(returns.mean() / returns.std() * np.sqrt(252)) if returns.std() > 0 else None
-    cummax = close.cummax()
-    indicators["Max_Drawdown_%"] = float(((close - cummax) / cummax).min() * 100)
-except ImportError:
-    st.warning("⚠️ Library `ta` belum terinstall. Jalankan: `pip install ta`")
+ta_count = len([k for k in (ta_all or {}) if not k.startswith("_")])
+cdl_count = len([k for k in (cdl_all or {}) if not k.startswith("_")])
+fund_count = len([k for k, v in (fund_ext or {}).items() if v is not None])
+bandar_count = len([k for k, v in (bandar or {}).items() if v is not None])
+screener_pass = sum(1 for r in screener if r["Lulus"] == "✅")
+screener_total = len(screener)
 
-# ===== FUNDAMENTAL =====
-fundamentals = {}
-def gi(k):
-    if not isinstance(info, dict):
-        return None
-    v = info.get(k)
-    if v is None: return None
-    if isinstance(v, pd.Series):
-        if v.empty: return None
-        try: v = v.iloc[0]
-        except Exception: return None
-    if isinstance(v, (list, tuple)):
-        if not v: return None
-        v = v[0]
-    if hasattr(v, "item") and not isinstance(v, (int, float, str, bool)):
-        try: v = v.item()
-        except (ValueError, TypeError): pass
-    try:
-        if pd.isna(v): return None
-    except (TypeError, ValueError): pass
-    try:
-        if v in (None, 0, "None", "", 0.0, "nan", "N/A"): return None
-    except TypeError: pass
-    return v
+# ===== TOTAL SCORE =====
+scores = compute_total_score(ta_all, fund_ext, bandar, sentiment, stat_risk, screener, last)
 
-fundamentals["PER"] = gi("trailingPE")
-fundamentals["PBV"] = gi("priceToBook")
-fundamentals["ROE_%"] = gi("returnOnEquity") * 100 if gi("returnOnEquity") else None
-fundamentals["ROA_%"] = gi("returnOnAssets") * 100 if gi("returnOnAssets") else None
-fundamentals["EPS"] = gi("trailingEps")
-fundamentals["DER"] = gi("debtToEquity")
-fundamentals["Market_Cap"] = gi("marketCap")
-fundamentals["Dividend_Yield_%"] = gi("dividendYield") * 100 if gi("dividendYield") else None
-fundamentals["Payout_Ratio"] = gi("payoutRatio")
-fundamentals["Revenue_Growth_%"] = gi("revenueGrowth") * 100 if gi("revenueGrowth") else None
-fundamentals["Profit_Margin_%"] = gi("profitMargins") * 100 if gi("profitMargins") else None
-fundamentals["Current_Ratio"] = gi("currentRatio")
-fundamentals["FCF"] = gi("freeCashflow")
-fundamentals["Sector"] = info.get("sector")
-fundamentals["Industry"] = info.get("industry")
+m = st.columns(7)
+m[0].metric("💰 Harga", f"Rp {last:,.0f}", f"{chg:+.2f}%")
+m[1].metric("🎯 TOTAL SKOR", f"{scores['total']}/100",
+            help="Weighted: Teknikal 35% · Fundamental 30% · Bandar 15% · Sentiment 10% · Screener 10%")
+m[2].metric("📊 TA", f"{ta_count}")
+m[3].metric("🕯️ CDL", f"{cdl_count}")
+m[4].metric("🎯 Screener", f"{screener_pass}/{screener_total}")
+m[5].metric("💰 Fund", f"{fund_count}")
+m[6].metric("🕵️ Bandar", f"{bandar_count}")
 
-eps = gi("trailingEps")
-bvps = gi("bookValue")
-if eps and bvps and eps > 0 and bvps > 0:
-    fundamentals["Graham_Number"] = (22.5 * eps * bvps) ** 0.5
+# Progress + status label
+_sv = scores["total"]
+st.progress(min(1.0, max(0.0, _sv / 100)))
+if _sv >= 75:
+    st.success(f"🎯 **Skor {_sv}/100 — SANGAT BAIK** (kandidat kuat)")
+elif _sv >= 60:
+    st.info(f"🎯 **Skor {_sv}/100 — BAIK** (layak dipertimbangkan)")
+elif _sv >= 45:
+    st.warning(f"🎯 **Skor {_sv}/100 — NETRAL** (tahan / pantau)")
+elif _sv >= 30:
+    st.warning(f"🎯 **Skor {_sv}/100 — LEMAH** (hati-hati)")
+else:
+    st.error(f"🎯 **Skor {_sv}/100 — SANGAT LEMAH** (hindari)")
 
-# ===== BANDARMOLOGY (dari DB) =====
-bandar = {}
-if db_row:
-    fb = db_row.get("foreign_buy")
-    fs = db_row.get("foreign_sell")
-    bid = db_row.get("bid")
-    off = db_row.get("offer")
-    bandar["Foreign_Buy"] = fb
-    bandar["Foreign_Sell"] = fs
-    bandar["Foreign_Net"] = (fb - fs) if (fb is not None and fs is not None) else None
-    bandar["Bid"] = bid
-    bandar["Offer"] = off
-    bandar["Bid_Volume"] = db_row.get("bid_volume")
-    bandar["Offer_Volume"] = db_row.get("offer_volume")
-    bandar["Spread_%"] = ((off - bid) / bid * 100) if (bid and off) else None
-    bandar["Frequency"] = db_row.get("frequency")
-    bandar["Non_Regular_Volume"] = db_row.get("non_regular_volume")
-    bandar["DB_Date"] = db_row.get("date")
+# Breakdown expander
+with st.expander("📊 Breakdown Skor per Kategori", expanded=False):
+    sc1, sc2, sc3, sc4, sc5 = st.columns(5)
+    sc1.metric("📊 Teknikal (35%)", f"{scores['technical']}/100")
+    sc2.metric("💰 Fundamental (30%)", f"{scores['fundamental']}/100")
+    sc3.metric("🕵️ Bandar (15%)", f"{scores['bandar']}/100")
+    sc4.metric("📰 Sentiment (10%)", f"{scores['sentiment']}/100")
+    sc5.metric("🎯 Screener (10%)", f"{scores['screener']}/100")
 
-# ===== SENTIMENT =====
-sentiment = {"News_Count": len(news)}
-if news:
-    pos_words = {"naik", "growth", "positive", "profit", "bullish", "up", "menguat", "rally", "surge", "gain"}
-    neg_words = {"turun", "down", "loss", "bearish", "weak", "meleset", "fall", "decline", "crash", "drop"}
-    scores = []
-    for n in news[:20]:
-        title = (n.get("title") or "").lower()
-        if title:
-            pos = sum(1 for w in pos_words if w in title)
-            neg = sum(1 for w in neg_words if w in title)
-            scores.append(pos - neg)
-    if scores:
-        total = sum(scores)
-        sentiment["News_Sentiment_Score"] = total
-        sentiment["News_Sentiment_Label"] = "Bullish" if total > 0 else ("Bearish" if total < 0 else "Neutral")
-
-# ===== SCORING =====
-def score_technical():
-    s = 50
-    if indicators.get("RSI_14"):
-        r = indicators["RSI_14"]
-        if 30 <= r <= 70: s += 15
-        elif r < 30: s += 10
-        else: s -= 10
-    if indicators.get("MACD_hist"):
-        s += 15 if indicators["MACD_hist"] > 0 else -10
-    if indicators.get("MA20") and last > indicators["MA20"]: s += 10
-    if indicators.get("MA50") and last > indicators["MA50"]: s += 10
-    return max(0, min(100, s))
-
-def score_fundamental():
-    s = 50
-    if fundamentals.get("PER"):
-        p = fundamentals["PER"]
-        if 0 < p < 15: s += 20
-        elif p < 25: s += 10
-        else: s -= 15
-    if fundamentals.get("ROE_%"):
-        r = fundamentals["ROE_%"]
-        if r > 15: s += 15
-        elif r > 10: s += 5
-        else: s -= 10
-    if fundamentals.get("PBV") and 0 < fundamentals["PBV"] < 2: s += 10
-    if fundamentals.get("DER") and fundamentals["DER"] < 1: s += 10
-    return max(0, min(100, s))
-
-def score_bandar():
-    s = 50
-    if bandar.get("Foreign_Net"):
-        s += 20 if bandar["Foreign_Net"] > 0 else -15
-    if bandar.get("Spread_%"):
-        s += 15 if bandar["Spread_%"] < 0.5 else -5
-    if bandar.get("Bid_Volume") and bandar.get("Offer_Volume"):
-        s += 15 if bandar["Bid_Volume"] > bandar["Offer_Volume"] else -10
-    return max(0, min(100, s))
-
-def score_sentiment():
-    s = 50
-    sc = sentiment.get("News_Sentiment_Score", 0)
-    if sc > 2: s += 20
-    elif sc < -2: s -= 20
-    return max(0, min(100, s))
-
-s_tech = score_technical()
-s_fund = score_fundamental()
-s_band = score_bandar()
-s_sent = score_sentiment()
-score_final = int(s_tech * 0.4 + s_fund * 0.3 + s_band * 0.2 + s_sent * 0.1)
-
-# ===== DISPLAY =====
-m = st.columns(5)
-m[0].metric("💰 Harga", f"Rp {last:,.0f}", f"{change_pct:+.2f}%")
-m[1].metric("🎯 Skor Total", f"{score_final}/100")
-m[2].metric("📊 Teknikal", f"{int(s_tech)}/100")
-m[3].metric("💼 Fundamental", f"{int(s_fund)}/100")
-m[4].metric("🕵️ Bandar", f"{int(s_band)}/100")
-
-st.progress(score_final / 100)
-
-data_date = df_p.index[-1].strftime("%Y-%m-%d")
-ci = st.columns(3)
-ci[0].caption(f"📅 Harga terakhir: {data_date}")
-ci[1].caption(f"🗄️ Data DB: {'✅ Ada' if db_row else '❌ Tidak ada'}")
-ci[2].caption(f"📰 Berita: {len(news)} artikel")
-
-tabs = st.tabs(["📊 Teknikal", "💰 Fundamental", "🕵️ Bandarmology",
-                "📰 Sentiment", "⚠️ Risk", "🌐 Context", "🔢 All 113", "📋 Semua"])
-
-def render_table(data, status_fn=None):
-    rows = []
-    for k, v in data.items():
-        if v is None: continue
-        if isinstance(v, (int, float)) and not pd.isna(v):
-            val = f"{v:,.2f}" if abs(v) < 1e6 else f"{v:,.0f}"
-        else:
-            val = str(v)
-        status = status_fn(k, v) if status_fn else "—"
-        rows.append({"Indicator": k, "Value": val, "Status": status})
-    if not rows:
-        st.info("Tidak ada data.")
-        return
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, width="stretch", height=400)
+tabs = st.tabs([
+    "📊 TA (ALL)", "🕯️ Candlestick", "🎯 Screener 74",
+    "💰 Fundamental", "🕵️ Bandarmology", "📰 Sentiment",
+    "⚠️ Risk", "🌐 Context", "📐 Pivot/SR", "📋 SEMUA (ALL)"
+])
 
 with tabs[0]:
-    def tech_s(k, v):
-        if "RSI" in k and v:
-            if v > 70: return "⚠️ Overbought"
-            if v < 30: return "✅ Oversold"
-            return "✅ Normal"
-        if "MACD_hist" in k and v: return "✅ Bullish" if v > 0 else "❌ Bearish"
-        if "ADX" in k and v: return "✅ Trend kuat" if v > 20 else "⚠️ Lemah"
-        if "Stoch_K" in k and v: return ("⚠️ Overbought" if v > 80 else ("✅ Oversold" if v < 20 else "✅ Normal"))
-        if "Williams_R" in k and v: return ("⚠️ Overbought" if v > -20 else ("✅ Oversold" if v < -80 else "✅ Normal"))
-        return "—"
-    render_table(indicators, tech_s)
+    st.subheader("📊 Semua Indikator Teknikal (pandas_ta catalog)")
+    if ta_all and "_error" in ta_all:
+        st.error(ta_all["_error"])
+    else:
+        render_all(ta_all or {}, include_nan=show_nan, height=700)
+    st.caption("💡 NaN ditampilkan dengan marker ⚠️ NaN")
 
 with tabs[1]:
-    def fund_s(k, v):
-        if k == "PER" and v: return "✅ Murah" if 0 < v < 15 else ("⚠️ Sedang" if v < 25 else "❌ Mahal")
-        if k == "PBV" and v: return "✅ Murah" if 0 < v < 2 else "⚠️ Sedang"
-        if k == "ROE_%" and v: return "✅ Bagus (>15%)" if v > 15 else ("⚠️ Cukup" if v > 10 else "❌ Rendah")
-        if k == "DER" and v: return "✅ Sehat (<1)" if v < 1 else "⚠️ Tinggi"
-        if k == "Dividend_Yield_%" and v: return "✅ Menarik (>3%)" if v > 3 else "—"
-        return "—"
-    render_table(fundamentals, fund_s)
+    st.subheader("🕯️ Candlestick Patterns (~60 patterns)")
+    render_all(cdl_all or {}, include_nan=show_nan, height=600)
 
 with tabs[2]:
-    def band_s(k, v):
-        if k == "Foreign_Net" and v: return "✅ Net Buy" if v > 0 else "❌ Net Sell"
-        if k == "Spread_%" and v: return "✅ Ketat" if v < 0.5 else "⚠️ Lebar"
-        return "—"
-    if bandar: render_table(bandar, band_s)
-    else: st.warning("⚠️ Data bandarmology tidak ada. Import via 📥 Import Data.")
+    st.subheader("🎯 Super Screener 74 (extended)")
+    if screener:
+        df_sc = pd.DataFrame(screener)
+        f_opt = st.radio("Filter:", ["Semua", "✅ Lulus", "❌ Gagal", "🔒 Manual", "⚠️ Belum"], horizontal=True, key="sc_filter")
+        if f_opt == "✅ Lulus": df_sc = df_sc[df_sc["Lulus"] == "✅"]
+        elif f_opt == "❌ Gagal": df_sc = df_sc[df_sc["Lulus"] == "❌"]
+        elif f_opt == "🔒 Manual": df_sc = df_sc[df_sc["Lulus"] == "🔒"]
+        elif f_opt == "⚠️ Belum": df_sc = df_sc[df_sc["Lulus"] == "⚠️"]
+        st.dataframe(df_sc, use_container_width=True, width="stretch", height=500)
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("✅ Lulus", sum(1 for r in screener if r["Lulus"] == "✅"))
+        c2.metric("❌ Gagal", sum(1 for r in screener if r["Lulus"] == "❌"))
+        c3.metric("🔒 Manual", sum(1 for r in screener if r["Lulus"] == "🔒"))
+        c4.metric("⚠️ Belum", sum(1 for r in screener if r["Lulus"] == "⚠️"))
+    else:
+        st.warning("Screener tidak dapat dievaluasi.")
 
 with tabs[3]:
-    st.write("**Sentiment dari berita terkini**")
-    render_table(sentiment)
-    if news:
-        st.subheader("📰 Berita Terbaru")
-        for n in news[:10]:
-            st.markdown(f"**{n.get('title','?')}**")
-            st.caption(f"{n.get('publisher','')} · [link]({n.get('link','#')})")
+    st.subheader("💰 Fundamental (Extended — PEG, EV/EBITDA, DCF, FCF Yield, Graham)")
+    render_all(fund_ext or {}, include_nan=show_nan, height=700)
 
 with tabs[4]:
-    risk = {k: v for k, v in indicators.items() if any(x in k for x in ["Volatility", "Drawdown", "Sharpe", "ATR"])}
-    render_table(risk)
+    st.subheader("🕵️ Bandarmology (dari DB)")
+    if bandar: render_all(bandar, include_nan=show_nan, height=500)
+    else: st.warning("Data bandarmology tidak ada. Import via 99_📥_Import_Data.")
 
 with tabs[5]:
-    st.write("**Harga vs Moving Averages**")
-    cs = st.columns(4)
-    for col, key in zip(cs, ["MA5", "MA20", "MA50", "MA200"]):
-        ma = indicators.get(key)
-        if ma:
-            diff = (last - ma) / ma * 100
-            col.metric(f"vs {key}", f"Rp {ma:,.0f}", f"{diff:+.2f}%")
-    st.markdown("---")
-    st.write("**Range Support/Resistance (20d)**")
-    c1, c2 = st.columns(2)
-    if indicators.get("Support_20d"):
-        c1.metric("Support 20d", f"Rp {indicators['Support_20d']:,.0f}",
-                  f"{(last - indicators['Support_20d'])/indicators['Support_20d']*100:+.2f}%")
-    if indicators.get("Resistance_20d"):
-        c2.metric("Resistance 20d", f"Rp {indicators['Resistance_20d']:,.0f}",
-                  f"{(indicators['Resistance_20d'] - last)/last*100:+.2f}%")
+    st.subheader("📰 Sentiment")
+    render_all(sentiment, include_nan=show_nan)
+    if news:
+        st.markdown("**Berita terbaru:**")
+        for n in news[:10]:
+            st.markdown(f"- **{n.get('title', '?')}** · {n.get('publisher', '')}")
 
 with tabs[6]:
-    st.subheader("🔢 Semua Indikator Teknikal (113)")
-    st.caption("Menghitung semua indikator dari library `pandas_ta_classic`")
-    
-    @st.cache_data(ttl=300)
-    def all_ta_indicators(tk):
-        """Hitung semua indikator pandas_ta_classic."""
-        try:
-            import pandas_ta_classic as ta
-        except ImportError:
-            return None, "Library pandas_ta_classic belum terinstall. Jalankan: pip install pandas_ta_classic"
-        import yfinance as yf
-        df = yf.Ticker(tk).history(period="1y", auto_adjust=False)
-        if df.empty:
-            return None, "Data kosong"
-        try:
-            all_ind = ta.Strategy(
-                name="All",
-                ta=[
-                    {"kind": "sma", "length": 20},
-                    {"kind": "sma", "length": 50},
-                    {"kind": "sma", "length": 200},
-                    {"kind": "ema", "length": 12},
-                    {"kind": "ema", "length": 26},
-                    {"kind": "rsi"},
-                    {"kind": "macd"},
-                    {"kind": "bbands"},
-                    {"kind": "adx"},
-                    {"kind": "stoch"},
-                    {"kind": "willr"},
-                    {"kind": "cci"},
-                    {"kind": "roc"},
-                    {"kind": "mfi"},
-                    {"kind": "obv"},
-                    {"kind": "atr"},
-                    {"kind": "kst"},
-                    {"kind": "trix"},
-                    {"kind": "dpo"},
-                    {"kind": "aroon"},
-                    {"kind": "ui"},
-                    {"kind": "vortex"},
-                    {"kind": "massi"},
-                    {"kind": "eom"},
-                    {"kind": "cmf"},
-                ]
-            )
-            df.ta.strategy(all_ind)
-            return df, None
-        except Exception as e:
-            return None, f"Error: {e}"
-    
-    df_all, err_all = all_ta_indicators(tk_jk)
-    if err_all:
-        st.error(f"⚠️ {err_all}")
-    else:
-        last_row = df_all.iloc[-1]
-        n_total = len(last_row) - 5  # kurangi OHLCV
-        st.metric("Total Indikator Dihitung", f"{n_total}")
-        tbl = pd.DataFrame({
-            "Indicator": last_row.index[5:],
-            "Value": [f"{v:,.4f}" if isinstance(v, (int, float)) and not pd.isna(v) else "—" for v in last_row.iloc[5:]],
-        })
-        st.dataframe(tbl, use_container_width=True, width="stretch", height=600)
-    
-    st.markdown("---")
-    st.info("💡 Untuk 113 indikator lengkap dengan kategori, buka halaman **39_All_Indicators** atau **40_All_Indicators_Table**.")
+    st.subheader("⚠️ Risk (Extended — Sortino, Calmar, VaR, CVaR, Beta, Alpha, Info Ratio)")
+    risk_only = {k: v for k, v in (stat_risk or {}).items() if k.startswith("RISK.")}
+    render_all(risk_only, include_nan=show_nan, height=500)
 
 with tabs[7]:
-    st.subheader("📋 Semua Indikator (Gabungan)")
-    combined = {}
-    for k, v in indicators.items(): combined[f"[Tech] {k}"] = v
-    for k, v in fundamentals.items(): combined[f"[Fund] {k}"] = v
-    for k, v in bandar.items(): combined[f"[Bandar] {k}"] = v
-    for k, v in sentiment.items(): combined[f"[Sent] {k}"] = v
-    render_table(combined)
+    st.subheader("🌐 Context (VWAP, RVOL, Beta, Alpha, Stat)")
+    ctx_only = {}
+    for k, v in (pivot_sr or {}).items():
+        if k.startswith("CTX."):
+            ctx_only[k] = v
+    for k, v in (stat_risk or {}).items():
+        if k.startswith("STAT.") or k.startswith("RISK.Beta") or k.startswith("RISK.Alpha") or k.startswith("RISK.Corr"):
+            ctx_only[k] = v
+    ctx_only["CTX.Last_Price"] = last
+    render_all(ctx_only, include_nan=show_nan, height=500)
 
-st.markdown("---")
-export = {**{f"TECH_{k}": v for k, v in indicators.items()},
-          **{f"FUND_{k}": v for k, v in fundamentals.items()},
-          **{f"BANDAR_{k}": v for k, v in bandar.items()},
-          **{f"SENT_{k}": v for k, v in sentiment.items()}}
-export["_ticker"] = ticker
-export["_price"] = last
-export["_score"] = score_final
-export["_date"] = data_date
-exp_df = pd.DataFrame([{"key": k, "value": str(v)} for k, v in export.items()])
+with tabs[8]:
+    st.subheader("📐 Pivot Points & Support/Resistance")
+    pivot_only = {k: v for k, v in (pivot_sr or {}).items() if k.startswith("PIVOT.") or k.startswith("SR.")}
+    render_all(pivot_only, include_nan=show_nan, height=500)
+
+with tabs[9]:
+    st.subheader("📋 SEMUA Indikator (Gabungan termasuk NaN)")
+    combined = {}
+    for src_name, src_dict in [
+        ("TA", ta_all), ("CDL", cdl_all), ("STAT", stat_risk),
+        ("PIVOT", pivot_sr), ("FUND", fund_ext), ("BANDAR", bandar), ("SENT", sentiment),
+    ]:
+        for k, v in (src_dict or {}).items():
+            if k.startswith("_"): continue
+            key = k if "." in k else f"{src_name}.{k}"
+            combined[key] = v
+
+    n_valid = sum(1 for v in combined.values() if v is not None and not (isinstance(v, (int, float, np.number)) and pd.isna(v)))
+    n_nan = len(combined) - n_valid
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Total", len(combined))
+    c2.metric("✅ Valid", n_valid)
+    c3.metric("⚠️ NaN", n_nan)
+
+    render_all(combined, include_nan=show_nan, height=800)
+
+# Export ALL (including NaN)
+all_data = {}
+for src_name, src_dict in [
+    ("TA", ta_all), ("CDL", cdl_all), ("STAT", stat_risk),
+    ("PIVOT", pivot_sr), ("FUND", fund_ext), ("BANDAR", bandar), ("SENT", sentiment),
+]:
+    for k, v in (src_dict or {}).items():
+        if k.startswith("_"): continue
+        all_data[k if "." in k else f"{src_name}.{k}"] = v
+all_data["_ticker"] = ticker
+all_data["_price"] = last
+all_data["_date"] = df_p.index[-1].strftime("%Y-%m-%d") if not df_p.empty else "?"
+
+exp_rows = []
+for k, v in all_data.items():
+    if v is None:
+        exp_rows.append({"key": k, "value": "NaN"})
+    else:
+        try:
+            if isinstance(v, (int, float, np.number)) and pd.isna(v):
+                exp_rows.append({"key": k, "value": "NaN"})
+            else:
+                exp_rows.append({"key": k, "value": str(v)})
+        except (TypeError, ValueError):
+            exp_rows.append({"key": k, "value": str(v)})
+
+exp = pd.DataFrame(exp_rows)
 st.download_button(
-    "📥 Download Analisis (CSV)",
-    data=exp_df.to_csv(index=False).encode("utf-8"),
-    file_name=f"analyzer_{ticker}_{datetime.now().strftime('%Y%m%d')}.csv",
+    "📥 Download SEMUA Indikator (termasuk NaN)",
+    data=exp.to_csv(index=False).encode("utf-8"),
+    file_name=f"everything_ALL_{ticker}_{datetime.now().strftime('%Y%m%d')}.csv",
     mime="text/csv",
 )
-st.caption("💡 Cache 5 menit. Refresh halaman untuk data terbaru.")
+st.caption("💡 Cache 10 menit. NaN di CSV ditulis sebagai 'NaN'.")

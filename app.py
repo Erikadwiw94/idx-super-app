@@ -137,5 +137,5 @@ remaining = [f for f in files if f not in assigned]
 if remaining:
     sections["📦 Lainnya"] = [make_page(f) for f in remaining]
 
-pg = st.navigation(sections)
+pg = st.navigation(sections, position="sidebar", expanded=True)
 pg.run()
