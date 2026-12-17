@@ -948,6 +948,182 @@ def compute_total_score(ta_data, fund_data, bandar_data, sentiment_data, stat_ri
     return scores
 
 
+
+# ===== BANDARMOLOGY STOCKBIT-STYLE HELPERS =====
+import plotly.graph_objects as go
+import plotly.express as px
+
+IDX_BEI_DATA = "/home/server/idx-bei/data"
+
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_broker_summary_idxbei(ticker, start_date=None, end_date=None):
+    """Baca broker summary dari idx-bei toolkit (Parquet/DuckDB)."""
+    try:
+        import glob as _glob
+        import pyarrow.parquet as pq
+    except ImportError:
+        return pd.DataFrame()
+
+    # Coba beberapa kemungkinan path
+    patterns = [
+        f"{IDX_BEI_DATA}/**/broker_summary*.parquet",
+        f"{IDX_BEI_DATA}/**/*broker*.parquet",
+        f"{IDX_BEI_DATA}/parquet/broker_summary*.parquet",
+        f"{IDX_BEI_DATA}/timeseries/broker_summary/**/*.parquet",
+    ]
+    files = []
+    for pat in patterns:
+        files.extend(_glob.glob(pat, recursive=True))
+    files = sorted(set(files))
+    if not files:
+        return pd.DataFrame()
+
+    dfs = []
+    for f in files:
+        try:
+            df = pq.read_table(f).to_pandas()
+            dfs.append(df)
+        except Exception:
+            continue
+    if not dfs:
+        return pd.DataFrame()
+
+    df = pd.concat(dfs, ignore_index=True)
+    # Normalisasi kolom
+    colmap = {}
+    for c in df.columns:
+        cl = str(c).lower()
+        if "ticker" in cl or "code" in cl or "symbol" in cl:
+            colmap[c] = "ticker"
+        elif "date" in cl:
+            colmap[c] = "date"
+        elif "broker" in cl or "firm" in cl or "participant" in cl:
+            colmap[c] = "broker"
+        elif "buy" in cl and ("value" in cl or "val" in cl):
+            colmap[c] = "buy_value"
+        elif "sell" in cl and ("value" in cl or "val" in cl):
+            colmap[c] = "sell_value"
+        elif "buy" in cl and ("lot" in cl or "vol" in cl):
+            colmap[c] = "buy_volume"
+        elif "sell" in cl and ("lot" in cl or "vol" in cl):
+            colmap[c] = "sell_volume"
+    df = df.rename(columns=colmap)
+
+    # Filter ticker
+    if "ticker" in df.columns:
+        df = df[df["ticker"].astype(str).str.upper() == ticker.upper()]
+    if "date" in df.columns:
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+        df = df.dropna(subset=["date"])
+        if start_date:
+            df = df[df["date"] >= pd.to_datetime(start_date)]
+        if end_date:
+            df = df[df["date"] <= pd.to_datetime(end_date)]
+
+    return df
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_broker_summary_mcp(ticker, start_date, end_date):
+    """Coba ambil dari jv-idx-mcp (port 8000)."""
+    try:
+        import httpx
+        payload = {
+            "jsonrpc": "2.0", "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "get_broker_summary",
+                "arguments": {"code": ticker, "start_date": start_date, "end_date": end_date}
+            }
+        }
+        r = httpx.post("http://localhost:8000/mcp", json=payload, timeout=60)
+        if r.status_code == 200:
+            data = r.json()
+            # Parse hasil MCP (bisa list of dict atau nested)
+            rows = []
+            if isinstance(data, dict):
+                content = data.get("result", {}).get("content", [])
+                if isinstance(content, list):
+                    for item in content:
+                        if isinstance(item, dict) and "text" in item:
+                            try:
+                                parsed = __import__("json").loads(item["text"])
+                                if isinstance(parsed, list):
+                                    rows.extend(parsed)
+                                elif isinstance(parsed, dict) and "data" in parsed:
+                                    rows.extend(parsed["data"])
+                            except Exception:
+                                pass
+            return pd.DataFrame(rows)
+    except Exception:
+        pass
+    return pd.DataFrame()
+
+
+def compute_bandarmology_stockbit(df_broker, df_prices):
+    """Hitung Bandar Movement, Bandar Value, Bandar Volume, Foreign Flow, Foreign Strength, Frequency Analyzer."""
+    result = {}
+    if df_broker is None or df_broker.empty:
+        return result
+
+    df = df_broker.copy()
+    df["date"] = pd.to_datetime(df["date"])
+
+    # Pastikan kolom buy/sell value & volume ada
+    for c in ["buy_value", "sell_value", "buy_volume", "sell_volume"]:
+        if c not in df.columns:
+            df[c] = 0.0
+        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
+
+    # Top 3 broker per tanggal (berdasarkan buy_value + sell_value untuk ranking)
+    df["total_value"] = df["buy_value"] + df["sell_value"]
+    daily = []
+
+    for dt, grp in df.groupby("date"):
+        # Top 3 buyers by buy_value
+        top_buy = grp.sort_values("buy_value", ascending=False).head(3)
+        # Top 3 sellers by sell_value
+        top_sell = grp.sort_values("sell_value", ascending=False).head(3)
+
+        net_volume = top_buy["buy_volume"].sum() - top_sell["sell_volume"].sum()
+        net_value = top_buy["buy_value"].sum() - top_sell["sell_value"].sum()
+
+        daily.append({
+            "date": dt,
+            "bandar_volume_net": float(net_volume),
+            "bandar_value_net": float(net_value),
+            "top3_buy_volume": float(top_buy["buy_volume"].sum()),
+            "top3_sell_volume": float(top_sell["sell_volume"].sum()),
+            "top3_buy_value": float(top_buy["buy_value"].sum()),
+            "top3_sell_value": float(top_sell["sell_value"].sum()),
+        })
+
+    ddf = pd.DataFrame(daily).sort_values("date").set_index("date")
+    ddf["bandar_movement_cum"] = ddf["bandar_volume_net"].cumsum()
+    ddf["bandar_value_cum"] = ddf["bandar_value_net"].cumsum()
+    ddf["bandar_movement_ma10"] = ddf["bandar_movement_cum"].rolling(10).mean()
+    ddf["bandar_value_ma10"] = ddf["bandar_value_cum"].rolling(10).mean()
+
+    # Foreign flow & strength dari df_prices + DB (kalau ada)
+    if df_prices is not None and not df_prices.empty:
+        p = df_prices.copy()
+        if "foreign_buy" in p.columns and "foreign_sell" in p.columns:
+            p["foreign_net"] = p["foreign_buy"].fillna(0) - p["foreign_sell"].fillna(0)
+            p["foreign_total"] = p["foreign_buy"].fillna(0) + p["foreign_sell"].fillna(0)
+            if "value" in p.columns:
+                p["foreign_strength_%"] = p["foreign_total"] / (2 * p["value"].replace(0, np.nan)) * 100
+            p["foreign_net_cum"] = p["foreign_net"].cumsum()
+            if "frequency" in p.columns:
+                p["freq_ma20"] = p["frequency"].rolling(20).mean()
+                p["freq_ratio"] = p["frequency"] / p["freq_ma20"]
+            result["prices_with_flow"] = p
+        else:
+            result["prices_with_flow"] = p
+
+    result["daily_bandar"] = ddf
+    return result
+
+
 # ===== MAIN =====
 with st.spinner(f"Mengambil data {tk_jk}..."):
     df_p = fetch_prices(tk_jk)
@@ -1022,7 +1198,8 @@ with st.expander("📊 Breakdown Skor per Kategori", expanded=False):
 tabs = st.tabs([
     "📊 TA (ALL)", "🕯️ Candlestick", "🎯 Screener 74",
     "💰 Fundamental", "🕵️ Bandarmology", "📰 Sentiment",
-    "⚠️ Risk", "🌐 Context", "📐 Pivot/SR", "📋 SEMUA (ALL)"
+    "⚠️ Risk", "🌐 Context", "📐 Pivot/SR", "📋 SEMUA (ALL)",
+    "🕵️ Bandar & Flow (Stockbit)"
 ])
 
 with tabs[0]:
@@ -1116,6 +1293,191 @@ with tabs[9]:
     c3.metric("⚠️ NaN", n_nan)
 
     render_all(combined, include_nan=show_nan, height=800)
+
+with tabs[10]:
+    st.subheader("🕵️ Bandarmology & Flow (Stockbit-style)")
+    st.caption("Foreign Flow · Net Foreign · Foreign Strength · Frequency Analyzer · Bandar Proxy")
+
+    # Cek data broker per-saham (idx-bei)
+    broker_df = fetch_broker_summary_idxbei(ticker)
+    has_broker_data = not broker_df.empty
+
+    # Ambil data DB (foreign flow)
+    try:
+        db_df = pd.read_sql(
+            "SELECT date, ticker, foreign_buy, foreign_sell, value, frequency, volume, close, open, high, low "
+            "FROM uploaded_prices WHERE ticker = ? ORDER BY date",
+            sqlite3.connect(DB), params=(ticker,)
+        )
+        if not db_df.empty:
+            db_df["date"] = pd.to_datetime(db_df["date"])
+    except Exception:
+        db_df = pd.DataFrame()
+
+    # === BANDAR MOVEMENT/VALUE/VOLUME (jika data per-broker tersedia) ===
+    if has_broker_data:
+        st.success("✅ Data broker per-saham tersedia")
+        band_data = compute_bandarmology_stockbit(broker_df, db_df)
+        ddf = band_data.get("daily_bandar")
+        if ddf is not None and not ddf.empty:
+            fig1 = go.Figure()
+            fig1.add_trace(go.Scatter(x=ddf.index, y=ddf["bandar_movement_cum"], mode="lines", name="Bandar Movement"))
+            fig1.add_trace(go.Scatter(x=ddf.index, y=ddf["bandar_movement_ma10"], mode="lines", name="MA10", line=dict(dash="dash")))
+            fig1.update_layout(title="Bandar Movement (Kumulatif Volume Top 3 Broker)", height=350, template="plotly_dark")
+            st.plotly_chart(fig1, use_container_width=True, width="stretch")
+            
+            fig2 = go.Figure()
+            fig2.add_trace(go.Scatter(x=ddf.index, y=ddf["bandar_value_cum"], mode="lines", name="Bandar Value"))
+            fig2.add_trace(go.Scatter(x=ddf.index, y=ddf["bandar_value_ma10"], mode="lines", name="MA10", line=dict(dash="dash")))
+            fig2.update_layout(title="Bandar Value (Kumulatif Nilai Top 3 Broker)", height=350, template="plotly_dark")
+            st.plotly_chart(fig2, use_container_width=True, width="stretch")
+            
+            colors = ["#00c853" if v >= 0 else "#ff5252" for v in ddf["bandar_volume_net"]]
+            fig3 = go.Figure(go.Bar(x=ddf.index, y=ddf["bandar_volume_net"], marker_color=colors))
+            fig3.update_layout(title="Bandar Volume (Net Volume Top 3 Broker)", height=350, template="plotly_dark")
+            st.plotly_chart(fig3, use_container_width=True, width="stretch")
+    else:
+        st.info("""
+        ℹ️ **Data broker per-saham (Top 3 broker) tidak tersedia.**
+        
+        **Kenapa?** Sumber gratis (`idx-bei` broker summary) hanya punya data **whole-market** (tanpa kolom ticker), dan IDX API diblokir Cloudflare dari WSL.
+        
+        **Yang bisa:** Foreign Flow · Net Foreign · Foreign Strength · Frequency Analyzer · **Bandar Proxy** (foreign flow-based) — semua dari DB `uploaded_prices`.
+        
+        **Untuk Bandar Movement/Value/Volume lengkap:** perlu **Stockbit Pro** atau API berbayar (api.co.id, Invezgo).
+        """)
+
+    # === FOREIGN FLOW + BANDAR PROXY ===
+    if not db_df.empty and "foreign_buy" in db_df.columns:
+        p = db_df.copy()
+        p["foreign_net"] = p["foreign_buy"].fillna(0) - p["foreign_sell"].fillna(0)
+        p["foreign_total"] = p["foreign_buy"].fillna(0) + p["foreign_sell"].fillna(0)
+        if "value" in p.columns:
+            p["foreign_strength_%"] = p["foreign_total"] / (2 * p["value"].replace(0, np.nan)) * 100
+        p["foreign_net_cum"] = p["foreign_net"].cumsum()
+        
+        # Foreign Flow charts
+        col_a, col_b = st.columns(2)
+        
+        with col_a:
+            fig4 = go.Figure(go.Scatter(
+                x=p["date"], y=p["foreign_net_cum"] / 1e9,
+                mode="lines+markers", name="Cumulative Foreign Net",
+                line=dict(color="#42a5f5", width=2),
+                fill="tozeroy", fillcolor="rgba(66, 165, 245, 0.15)",
+            ))
+            fig4.update_layout(
+                title="Foreign Flow — Kumulatif (Billion Rp)",
+                height=350, template="plotly_dark",
+                yaxis_title="Net Foreign (Billion Rp)",
+            )
+            st.plotly_chart(fig4, use_container_width=True, width="stretch")
+        
+        with col_b:
+            colors4 = ["#00c853" if v >= 0 else "#ff5252" for v in p["foreign_net"]]
+            fig5 = go.Figure(go.Bar(
+                x=p["date"], y=p["foreign_net"] / 1e6, 
+                marker_color=colors4, name="Net Foreign (Million Rp)"
+            ))
+            fig5.update_layout(
+                title="Net Foreign Buy/Sell Harian (Million Rp)",
+                height=350, template="plotly_dark",
+                yaxis_title="Net Foreign (Million Rp)",
+            )
+            st.plotly_chart(fig5, use_container_width=True, width="stretch")
+        
+        col_c, col_d = st.columns(2)
+        
+        with col_c:
+            if "foreign_strength_%" in p.columns:
+                fig6 = go.Figure(go.Scatter(
+                    x=p["date"], y=p["foreign_strength_%"],
+                    mode="lines", name="Foreign Strength %",
+                    line=dict(color="#ffa726", width=2),
+                ))
+                fig6.update_layout(
+                    title="Foreign Strength (% dari Total Value)",
+                    height=350, template="plotly_dark",
+                    yaxis_title="Foreign Strength (%)",
+                )
+                st.plotly_chart(fig6, use_container_width=True, width="stretch")
+        
+        with col_d:
+            if "frequency" in p.columns:
+                p["freq_ma20"] = p["frequency"].rolling(20).mean()
+                fig7 = go.Figure()
+                fig7.add_trace(go.Bar(x=p["date"], y=p["frequency"], name="Frequency", marker_color="#42a5f5"))
+                fig7.add_trace(go.Scatter(x=p["date"], y=p["freq_ma20"], name="MA20", line=dict(color="orange", width=2)))
+                fig7.update_layout(
+                    title="Frequency Analyzer (Frekuensi + MA20)",
+                    height=350, template="plotly_dark",
+                )
+                st.plotly_chart(fig7, use_container_width=True, width="stretch")
+        
+        # Bandar Proxy Score
+        st.markdown("### 🎯 Bandar Proxy Score")
+        st.caption("**Proxy** untuk Bandar Movement — menggunakan Foreign Flow sebagai proxy bandar asing")
+        
+        cum_net = float(p["foreign_net_cum"].iloc[-1]) if len(p) > 0 else 0
+        avg_net = float(p["foreign_net"].mean()) if len(p) > 0 else 0
+        avg_10d = float(p["foreign_net"].tail(10).mean()) if len(p) >= 10 else avg_net
+        recent_5d = float(p["foreign_net"].tail(5).sum()) if len(p) >= 5 else 0
+        
+        proxy_score = 50
+        if cum_net > 0 and avg_net > 0 and avg_10d > 0:
+            proxy_score = 80
+            status = "🟢 **AKUMULASI BANDAR ASING** — net inflow persisten"
+        elif cum_net > 0 and avg_10d > 0:
+            proxy_score = 70
+            status = "🟢 Akumulasi — foreign inflow berlanjut"
+        elif cum_net < 0 and avg_net < 0 and avg_10d < 0:
+            proxy_score = 20
+            status = "🔴 **DISTRIBUSI BANDAR ASING** — net outflow persisten"
+        elif cum_net < 0 and avg_10d < 0:
+            proxy_score = 30
+            status = "🔴 Distribusi — foreign outflow berlanjut"
+        elif recent_5d > 0 and cum_net < 0:
+            proxy_score = 60
+            status = "🟡 Potensi reversal — baru masuk tapi historis negatif"
+        elif recent_5d < 0 and cum_net > 0:
+            proxy_score = 40
+            status = "🟡 Peringatan — historis akumulasi tapi baru keluar"
+        else:
+            proxy_score = 50
+            status = "⚪ Netral"
+        
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Bandar Proxy Score", f"{proxy_score}/100")
+        c2.metric("Cum. Net Foreign", f"Rp {cum_net/1e9:,.2f}B")
+        c3.metric("Avg Net (All)", f"Rp {avg_net/1e9:,.2f}B/day")
+        c4.metric("Avg Net (10d)", f"Rp {avg_10d/1e9:,.2f}B/day")
+        
+        st.markdown(f"### {status}")
+        st.progress(min(1.0, max(0.0, proxy_score / 100)))
+        
+        with st.expander("📖 Cara Membaca Bandar Proxy"):
+            st.markdown("""
+            **Bandar Proxy** adalah pendekatan heuristik untuk mendeteksi akumulasi/distribusi
+            ketika data broker per-broker tidak tersedia.
+            
+            **Komponen:**
+            - **Cumulative Net Foreign**: total aliran dana asing dari awal periode
+            - **Avg Net (All)**: rata-rata aliran harian (indikasi konsistensi)
+            - **Avg Net (10d)**: rata-rata 10 hari terakhir (indikasi tren terkini)
+            - **Recent 5d**: 5 hari terakhir (indikasi immediate momentum)
+            
+            **Interpretasi:**
+            - 🟢 **Skor > 65**: Akumulasi kuat — bandar asing diperkirakan masuk
+            - 🟡 **Skor 40-65**: Netral / tidak konsisten
+            - 🔴 **Skor < 40**: Distribusi — bandar asing diperkirakan keluar
+            
+            ⚠️ **Disclaimer:** Ini **proxy** — bukan Bandar Movement asli dari Top 3 broker.
+            Untuk analisis akurat, gunakan **Stockbit Pro** atau API berbayar.
+            """)
+    else:
+        st.warning("⚠️ Data foreign flow tidak tersedia di `uploaded_prices` untuk ticker ini. Import via **📥 Import Data**.")
+
+    st.caption("💡 Data dari `uploaded_prices` (SQLite). Bandar per-broker butuh Stockbit Pro / API berbayar.")
 
 # Export ALL (including NaN)
 all_data = {}
