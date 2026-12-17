@@ -1130,8 +1130,8 @@ QOHLCV_PATH = "/home/server/quant-ohlcv-feature"
 
 @st.cache_data(ttl=600, show_spinner=False)
 def compute_qohlcv_curated(tk):
-    """Jalankan ~35 indikator dari quant-ohlcv-feature (kurasi)."""
-    import sys
+    """Auto-discover SEMUA indikator dari quant-ohlcv-feature (540+)."""
+    import sys, os, inspect
     if QOHLCV_PATH not in sys.path:
         sys.path.insert(0, QOHLCV_PATH)
 
@@ -1146,68 +1146,79 @@ def compute_qohlcv_curated(tk):
     if "taker_buy_quote_asset_volume" not in p.columns:
         p["taker_buy_quote_asset_volume"] = p["quote_volume"] * 0.5
 
-    curated = [
-        ("momentum_feature.Rsi", [14], "rsi_14"),
-        ("momentum_feature.Rsi", [5], "rsi_5"),
-        ("momentum_feature.Mom", [10], "mom_10"),
-        ("momentum_feature.Roc", [10], "roc_10"),
-        ("momentum_feature.Roc", [20], "roc_20"),
-        ("momentum_feature.Wpr", [14], "wpr_14"),
-        ("momentum_feature.Cci", [20], "cci_20"),
-        ("momentum_feature.Cmo", [14], "cmo_14"),
-        ("momentum_feature.Tsi", [25, 13], "tsi"),
-        ("momentum_feature.Ppo", [12, 26, 9], "ppo"),
-        ("momentum_feature.Apo", [12, 26], "apo"),
-        ("momentum_feature.Trix", [15], "trix_15"),
-        ("trend_feature.Sma", [20], "sma_20"),
-        ("trend_feature.Sma", [50], "sma_50"),
-        ("trend_feature.Sma", [200], "sma_200"),
-        ("trend_feature.Ema", [20], "ema_20"),
-        ("trend_feature.Ema", [50], "ema_50"),
-        ("trend_feature.Wma", [20], "wma_20"),
-        ("trend_feature.Hma", [20], "hma_20"),
-        ("trend_feature.Dema", [20], "dema_20"),
-        ("trend_feature.Tema", [20], "tema_20"),
-        ("trend_feature.Aroon", [25], "aroon"),
-        ("trend_feature.Adx", [14], "adx_14"),
-        ("trend_feature.Dpo", [20], "dpo_20"),
-        ("volatility_feature.Atr", [14], "atr_14"),
-        ("volatility_feature.Bbands", [20, 2], "bbands_20"),
-        ("volatility_feature.Keltner", [20], "keltner_20"),
-        ("volatility_feature.Donchian", [20], "donchian_20"),
-        ("volume_feature.Obv", [], "obv"),
-        ("volume_feature.Adl", [], "adl"),
-        ("volume_feature.Cmf", [20], "cmf_20"),
-        ("volume_feature.Mfi", [14], "mfi_14"),
-        ("volume_feature.Vwap", [14], "vwap_14"),
-        ("volume_feature.Vosc", [14, 28], "vosc"),
+    folders = [
+        "momentum_feature", "trend_feature", "volatility_feature",
+        "volume_feature", "composite_feature", "price_feature"
     ]
 
     results = {}
     errors = []
-    for mod_path, args, out_name in curated:
-        try:
-            mod = __import__(mod_path, fromlist=["signal"])
-            fn = getattr(mod, "signal")
-            result = None
-            for args_variant in [args, []]:
-                try:
-                    result = fn(p.copy(), *args_variant, out_name)
-                    break
-                except TypeError:
-                    continue
-                except Exception:
-                    break
-            if result is not None and out_name in result.columns:
-                val = result[out_name].iloc[-1]
-                results[out_name] = None if pd.isna(val) else float(val)
-        except ImportError:
-            errors.append(f"{mod_path}: not found")
-        except Exception as e:
-            errors.append(f"{mod_path}: {str(e)[:40]}")
+    skipped = 0
+    called = 0
 
-    results["_errors"] = errors[:10] if errors else None
-    results["_count"] = len([k for k in results if not k.startswith("_")])
+    for folder in folders:
+        folder_path = os.path.join(QOHLCV_PATH, folder)
+        if not os.path.isdir(folder_path):
+            continue
+
+        for fname in sorted(os.listdir(folder_path)):
+            if not fname.endswith(".py") or fname == "__init__.py":
+                continue
+            mod_name = fname[:-3]
+            full_mod = f"{folder}.{mod_name}"
+
+            try:
+                mod = __import__(full_mod, fromlist=["signal"])
+                fn = getattr(mod, "signal", None)
+                if fn is None or not callable(fn):
+                    skipped += 1
+                    continue
+
+                sig = inspect.signature(fn)
+                params = list(sig.parameters.keys())
+                # params biasanya ['args'] (varargs)
+                # Default args: p, n=14, factor_name
+                # Coba panggil dengan default params dari getattr(mod, 'PARAMS', [])
+                params_from_mod = getattr(mod, "PARAMS", None)
+
+                # Strategy: coba beberapa variasi
+                out_col = f"{folder[:3].upper()}.{mod_name}"
+                res = None
+                for attempt in [
+                    (),  # coba tanpa extra args
+                    (14,),  # 1 numeric
+                    (14, 2),  # 2 numeric
+                    (14, 2, 3),  # 3 numeric
+                ]:
+                    try:
+                        res = fn(p.copy(), *attempt, out_col)
+                        if res is not None and out_col in res.columns:
+                            break
+                        res = None
+                    except TypeError:
+                        continue
+                    except Exception:
+                        res = None
+                        break
+
+                if res is not None and out_col in res.columns:
+                    try:
+                        val = res[out_col].iloc[-1]
+                        results[out_col] = None if pd.isna(val) else float(val)
+                        called += 1
+                    except Exception:
+                        skipped += 1
+                else:
+                    skipped += 1
+            except ImportError as e:
+                errors.append(f"{full_mod}: import error ({str(e)[:30]})")
+            except Exception as e:
+                errors.append(f"{full_mod}: {str(e)[:40]}")
+                skipped += 1
+
+    results["_errors"] = errors[:15] if errors else None
+    results["_count"] = called
+    results["_skipped"] = skipped
     return results
 
 
@@ -1698,20 +1709,32 @@ with tabs[10]:
     st.caption("💡 Data dari `uploaded_prices` (SQLite). Bandar per-broker butuh Stockbit Pro / API berbayar.")
 
 with tabs[11]:
-    st.subheader("📊 quant-ohlcv-feature (540 indikator)")
-    st.caption("Kurasi ~35 indikator populer dari quant-ohlcv-feature")
-    with st.spinner("Menjalankan kurasi indikator QOHLCV..."):
-        qohlcv = compute_qohlcv_curated(tk_jk)
-    if "_error" in qohlcv:
-        st.error(qohlcv["_error"])
+    st.subheader("📊 quant-ohlcv-feature — ALL 540+ indikator")
+    st.caption("Auto-discover SEMUA indikator dari 6 folder (momentum/trend/volatility/volume/composite/price)")
+
+    if st.button("🚀 Load SEMUA indikator QOHLCV (~30-90 detik)", key="btn_load_all_qohlcv"):
+        st.session_state["qohlcv_load_all"] = True
+
+    if st.session_state.get("qohlcv_load_all"):
+        with st.spinner("Menjalankan semua indikator (bisa 30-90 detik)..."):
+            qohlcv = compute_qohlcv_curated(tk_jk)
+        if "_error" in qohlcv:
+            st.error(qohlcv["_error"])
+        else:
+            q_clean = {k: v for k, v in qohlcv.items() if not k.startswith("_")}
+            n_called = qohlcv.get("_count", 0)
+            n_skipped = qohlcv.get("_skipped", 0)
+            c1, c2, c3 = st.columns(3)
+            c1.metric("✅ Berhasil", n_called)
+            c2.metric("⏭️ Skipped", n_skipped)
+            c3.metric("Total", n_called + n_skipped)
+            render_all(q_clean, include_nan=True, height=700)
+            if qohlcv.get("_errors"):
+                with st.expander("⚠️ Error detail"):
+                    for err in qohlcv["_errors"]:
+                        st.text(err)
     else:
-        q_clean = {k: v for k, v in qohlcv.items() if not k.startswith("_")}
-        render_all(q_clean, include_nan=True, height=600)
-        if qohlcv.get("_errors"):
-            with st.expander("⚠️ Error detail"):
-                for err in qohlcv["_errors"]:
-                    st.text(err)
-        st.caption(f"Kurasi {len(q_clean)} indikator dari ~540 total")
+        st.info("💡 Klik tombol di atas untuk menjalankan semua 540+ indikator. Cache 10 menit — load berikutnya cepat.")
 
 with tabs[12]:
     st.subheader("🕯️ Tulip-rs Candlestick Patterns")
