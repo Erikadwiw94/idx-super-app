@@ -1124,6 +1124,223 @@ def compute_bandarmology_stockbit(df_broker, df_prices):
     return result
 
 
+
+# ===== 3 LIBRARY HELPERS: quant-ohlcv-feature + tulip-rs + quantstats =====
+QOHLCV_PATH = "/home/server/quant-ohlcv-feature"
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_qohlcv_curated(tk):
+    """Jalankan ~35 indikator dari quant-ohlcv-feature (kurasi)."""
+    import sys
+    if QOHLCV_PATH not in sys.path:
+        sys.path.insert(0, QOHLCV_PATH)
+
+    df_p = fetch_prices(tk)
+    if df_p is None or df_p.empty:
+        return {"_error": "No price data"}
+
+    p = df_p.copy()
+    p.columns = [str(c).lower() for c in p.columns]
+    if "quote_volume" not in p.columns:
+        p["quote_volume"] = p["close"] * p["volume"]
+    if "taker_buy_quote_asset_volume" not in p.columns:
+        p["taker_buy_quote_asset_volume"] = p["quote_volume"] * 0.5
+
+    curated = [
+        ("momentum_feature.Rsi", [14], "rsi_14"),
+        ("momentum_feature.Rsi", [5], "rsi_5"),
+        ("momentum_feature.Mom", [10], "mom_10"),
+        ("momentum_feature.Roc", [10], "roc_10"),
+        ("momentum_feature.Roc", [20], "roc_20"),
+        ("momentum_feature.Wpr", [14], "wpr_14"),
+        ("momentum_feature.Cci", [20], "cci_20"),
+        ("momentum_feature.Cmo", [14], "cmo_14"),
+        ("momentum_feature.Tsi", [25, 13], "tsi"),
+        ("momentum_feature.Ppo", [12, 26, 9], "ppo"),
+        ("momentum_feature.Apo", [12, 26], "apo"),
+        ("momentum_feature.Trix", [15], "trix_15"),
+        ("trend_feature.Sma", [20], "sma_20"),
+        ("trend_feature.Sma", [50], "sma_50"),
+        ("trend_feature.Sma", [200], "sma_200"),
+        ("trend_feature.Ema", [20], "ema_20"),
+        ("trend_feature.Ema", [50], "ema_50"),
+        ("trend_feature.Wma", [20], "wma_20"),
+        ("trend_feature.Hma", [20], "hma_20"),
+        ("trend_feature.Dema", [20], "dema_20"),
+        ("trend_feature.Tema", [20], "tema_20"),
+        ("trend_feature.Aroon", [25], "aroon"),
+        ("trend_feature.Adx", [14], "adx_14"),
+        ("trend_feature.Dpo", [20], "dpo_20"),
+        ("volatility_feature.Atr", [14], "atr_14"),
+        ("volatility_feature.Bbands", [20, 2], "bbands_20"),
+        ("volatility_feature.Keltner", [20], "keltner_20"),
+        ("volatility_feature.Donchian", [20], "donchian_20"),
+        ("volume_feature.Obv", [], "obv"),
+        ("volume_feature.Adl", [], "adl"),
+        ("volume_feature.Cmf", [20], "cmf_20"),
+        ("volume_feature.Mfi", [14], "mfi_14"),
+        ("volume_feature.Vwap", [14], "vwap_14"),
+        ("volume_feature.Vosc", [14, 28], "vosc"),
+    ]
+
+    results = {}
+    errors = []
+    for mod_path, args, out_name in curated:
+        try:
+            mod = __import__(mod_path, fromlist=["signal"])
+            fn = getattr(mod, "signal")
+            result = None
+            for args_variant in [args, []]:
+                try:
+                    result = fn(p.copy(), *args_variant, out_name)
+                    break
+                except TypeError:
+                    continue
+                except Exception:
+                    break
+            if result is not None and out_name in result.columns:
+                val = result[out_name].iloc[-1]
+                results[out_name] = None if pd.isna(val) else float(val)
+        except ImportError:
+            errors.append(f"{mod_path}: not found")
+        except Exception as e:
+            errors.append(f"{mod_path}: {str(e)[:40]}")
+
+    results["_errors"] = errors[:10] if errors else None
+    results["_count"] = len([k for k in results if not k.startswith("_")])
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_tulip_cdl(tk):
+    """Candlestick patterns via tulip_rs.indicators.candlestick.indicator (all patterns, per bar)."""
+    try:
+        import numpy as np
+        import tulip_rs
+    except ImportError as e:
+        return {"_error": f"Install: pip install tulip-rs ({e})"}
+
+    df_p = fetch_prices(tk)
+    if df_p is None or df_p.empty or len(df_p) < 10:
+        return {"_error": "Data harga kurang (< 10 bar)"}
+
+    o = df_p["Open"].astype(float).to_numpy()
+    h = df_p["High"].astype(float).to_numpy()
+    l = df_p["Low"].astype(float).to_numpy()
+    c = df_p["Close"].astype(float).to_numpy()
+
+    # API resmi: tulip_rs.indicators.candlestick.indicator([open,high,low,close], [params])
+    cdl_out = None
+    err_msg = None
+    if hasattr(tulip_rs, "indicators") and hasattr(tulip_rs.indicators, "candlestick"):
+        try:
+            cdl_out, _ = tulip_rs.indicators.candlestick.indicator(
+                [o, h, l, c], [5.0, 1.0, 1.0]
+            )
+        except Exception as e:
+            err_msg = f"indicators.candlestick.indicator: {e}"
+    else:
+        err_msg = "tulip_rs.indicators.candlestick tidak ada"
+
+    if cdl_out is None:
+        # Fallback: versi lama dengan fungsi per pattern
+        return {"_error": f"{err_msg}. Cek `dir(tulip_rs)` untuk API yang tersedia."}
+
+    # cdl_out[0] = list per-bar; tiap bar berisi list pattern yang match
+    bars = list(cdl_out[0]) if len(cdl_out) > 0 else []
+    if not bars:
+        return {"_error": "cdl_out[0] kosong"}
+
+    last_bar = bars[-1] if len(bars) > 0 else []
+
+    def _extract(p):
+        """Ambil (name, forecast) dari pattern match (dict atau object)."""
+        if isinstance(p, dict):
+            name = p.get("name") or p.get("full_name") or p.get("japanese_name") or str(p)
+            fc = p.get("forecast") or p.get("type") or p.get("direction") or ""
+        else:
+            name = (getattr(p, "name", None) or getattr(p, "full_name", None)
+                    or getattr(p, "japanese_name", None) or str(p))
+            fc = (getattr(p, "forecast", None) or getattr(p, "type", None)
+                  or getattr(p, "direction", None) or "")
+        return str(name), str(fc)
+
+    # Hitung kemunculan per pattern di seluruh bar
+    counts = {}
+    for patterns in bars:
+        for p in patterns:
+            name, fc = _extract(p)
+            slot = counts.setdefault(name, {"bull": 0, "bear": 0, "neutral": 0})
+            fcl = fc.lower()
+            if "bull" in fcl or "up" in fcl or "+" in fcl:
+                slot["bull"] += 1
+            elif "bear" in fcl or "down" in fcl or "-" in fcl:
+                slot["bear"] += 1
+            else:
+                slot["neutral"] += 1
+
+    last_names = set()
+    for p in last_bar:
+        name, _ = _extract(p)
+        last_names.add(name)
+
+    results = {}
+    for name in sorted(counts):
+        ct = counts[name]
+        marker = " 🟢 BAR INI" if name in last_names else ""
+        results[f"TULIP.{name}"] = f"B:{ct['bull']} S:{ct['bear']} N:{ct['neutral']}{marker}"
+
+    results["_count"] = len(counts)
+    results["_last_bar"] = ", ".join(sorted(last_names)) if last_names else "(tidak ada)"
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_quantstats(tk):
+    """Risk metrics dari quantstats."""
+    try:
+        import quantstats as qs
+    except ImportError:
+        return {"_error": "Install quantstats"}
+
+    df_p = fetch_prices(tk)
+    if df_p is None or df_p.empty or len(df_p) < 30:
+        return {}
+
+    rets = df_p["Close"].pct_change().dropna()
+    if rets.empty:
+        return {}
+
+    results = {}
+    for name, fn, mult in [
+        ("Sharpe", lambda: qs.stats.sharpe(rets), 1),
+        ("Sortino", lambda: qs.stats.sortino(rets), 1),
+        ("Max_Drawdown_%", lambda: qs.stats.max_drawdown(rets), 100),
+        ("Volatility_%", lambda: qs.stats.volatility(rets), 100),
+        ("Calmar", lambda: qs.stats.calmar(rets), 1),
+        ("Omega", lambda: qs.stats.omega(rets), 1),
+        ("VaR_95", lambda: qs.stats.var(rets, confidence=0.95), 100),
+        ("CVaR_95", lambda: qs.stats.cvar(rets, confidence=0.95), 100),
+        ("Win_Rate_%", lambda: qs.stats.win_rate(rets), 100),
+        ("Avg_Win_%", lambda: qs.stats.avg_win(rets), 100),
+        ("Avg_Loss_%", lambda: qs.stats.avg_loss(rets), 100),
+        ("Profit_Factor", lambda: qs.stats.profit_factor(rets), 1),
+        ("Profit_Ratio", lambda: qs.stats.profit_ratio(rets), 1),
+        ("Tail_Ratio", lambda: qs.stats.tail_ratio(rets), 1),
+        ("Skew", lambda: qs.stats.skew(rets), 1),
+        ("Kurtosis", lambda: qs.stats.kurtosis(rets), 1),
+        ("R2", lambda: qs.stats.r_squared(rets), 1),
+        ("Information_Ratio", lambda: qs.stats.information_ratio(rets), 1),
+    ]:
+        try:
+            results[f"QS.{name}"] = float(fn() * mult)
+        except Exception:
+            pass
+
+    results["_count"] = len([k for k in results if not k.startswith("_")])
+    return results
+
+
 # ===== MAIN =====
 with st.spinner(f"Mengambil data {tk_jk}..."):
     df_p = fetch_prices(tk_jk)
@@ -1199,7 +1416,8 @@ tabs = st.tabs([
     "📊 TA (ALL)", "🕯️ Candlestick", "🎯 Screener 74",
     "💰 Fundamental", "🕵️ Bandarmology", "📰 Sentiment",
     "⚠️ Risk", "🌐 Context", "📐 Pivot/SR", "📋 SEMUA (ALL)",
-    "🕵️ Bandar & Flow (Stockbit)"
+    "🕵️ Bandar & Flow (Stockbit)",
+    "📊 540 QOHLCV", "🕯️ Tulip CDL", "📈 QuantStats"
 ])
 
 with tabs[0]:
@@ -1478,6 +1696,49 @@ with tabs[10]:
         st.warning("⚠️ Data foreign flow tidak tersedia di `uploaded_prices` untuk ticker ini. Import via **📥 Import Data**.")
 
     st.caption("💡 Data dari `uploaded_prices` (SQLite). Bandar per-broker butuh Stockbit Pro / API berbayar.")
+
+with tabs[11]:
+    st.subheader("📊 quant-ohlcv-feature (540 indikator)")
+    st.caption("Kurasi ~35 indikator populer dari quant-ohlcv-feature")
+    with st.spinner("Menjalankan kurasi indikator QOHLCV..."):
+        qohlcv = compute_qohlcv_curated(tk_jk)
+    if "_error" in qohlcv:
+        st.error(qohlcv["_error"])
+    else:
+        q_clean = {k: v for k, v in qohlcv.items() if not k.startswith("_")}
+        render_all(q_clean, include_nan=True, height=600)
+        if qohlcv.get("_errors"):
+            with st.expander("⚠️ Error detail"):
+                for err in qohlcv["_errors"]:
+                    st.text(err)
+        st.caption(f"Kurasi {len(q_clean)} indikator dari ~540 total")
+
+with tabs[12]:
+    st.subheader("🕯️ Tulip-rs Candlestick Patterns")
+    st.caption("60+ pattern dari tulip-rs (supplement pandas_ta cdl_pattern)")
+    with st.spinner("Menjalankan tulip-rs CDL..."):
+        tulip = compute_tulip_cdl(tk_jk)
+    if "_error" in tulip:
+        st.error(tulip["_error"])
+    else:
+        t_clean = {k: v for k, v in tulip.items() if not k.startswith("_")}
+        last_bar = tulip.get("_last_bar", "")
+        st.info(f"🎯 Pattern di bar terakhir: **{last_bar}**")
+        if t_clean:
+            render_all(t_clean, include_nan=True, height=600)
+        else:
+            st.warning("Tulip-rs tidak mengembalikan pattern.")
+
+with tabs[13]:
+    st.subheader("📈 QuantStats — Risk & Performance Metrics")
+    st.caption("Sharpe, Sortino, Calmar, VaR, CVaR, Info Ratio, Skew, Kurtosis, dll")
+    with st.spinner("Menghitung quantstats..."):
+        qstats = compute_quantstats(tk_jk)
+    if "_error" in qstats:
+        st.error(qstats["_error"])
+    else:
+        qs_clean = {k: v for k, v in qstats.items() if not k.startswith("_")}
+        render_all(qs_clean, include_nan=True, height=600)
 
 # Export ALL (including NaN)
 all_data = {}
