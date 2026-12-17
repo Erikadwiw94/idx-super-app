@@ -1130,8 +1130,8 @@ QOHLCV_PATH = "/home/server/quant-ohlcv-feature"
 
 @st.cache_data(ttl=600, show_spinner=False)
 def compute_qohlcv_curated(tk):
-    """Auto-discover SEMUA indikator dari quant-ohlcv-feature (540+)."""
-    import sys, os, inspect
+    """Auto-discover SEMUA indikator quant-ohlcv-feature. Coba banyak arg pattern, tidak skip."""
+    import sys, os
     if QOHLCV_PATH not in sys.path:
         sys.path.insert(0, QOHLCV_PATH)
 
@@ -1141,20 +1141,35 @@ def compute_qohlcv_curated(tk):
 
     p = df_p.copy()
     p.columns = [str(c).lower() for c in p.columns]
+    # Kolom proxy untuk modul yang butuh field crypto (quote_volume dll)
     if "quote_volume" not in p.columns:
         p["quote_volume"] = p["close"] * p["volume"]
     if "taker_buy_quote_asset_volume" not in p.columns:
         p["taker_buy_quote_asset_volume"] = p["quote_volume"] * 0.5
+    if "amount" not in p.columns:
+        p["amount"] = p["close"] * p["volume"]
+    if "turnover" not in p.columns:
+        p["turnover"] = p["close"] * p["volume"]
 
-    folders = [
-        "momentum_feature", "trend_feature", "volatility_feature",
-        "volume_feature", "composite_feature", "price_feature"
+    orig_cols = set(p.columns)
+    folders = ["momentum_feature", "trend_feature", "volatility_feature",
+               "volume_feature", "composite_feature", "price_feature"]
+
+    # Arg pattern — urut dari yang paling umum
+    arg_patterns = [
+        (14,), (20,), (5,), (10,), (12,), (30,), (50,), (60,), (100,), (200,),
+        (14, 2), (20, 2), (14, 3), (20, 3),
+        (14, 2.0), (14, 3.0), (20, 2.0), (20, 3.0),
+        (12, 26, 9), (5, 35, 5), (14, 14, 3), (14, 14, 14), (20, 2, 2),
+        (14, 14), (10, 10),
+        (14, 14, 14, 14),
+        (),
     ]
 
     results = {}
     errors = []
-    skipped = 0
     called = 0
+    skipped = 0
 
     for folder in folders:
         folder_path = os.path.join(QOHLCV_PATH, folder)
@@ -1166,57 +1181,49 @@ def compute_qohlcv_curated(tk):
                 continue
             mod_name = fname[:-3]
             full_mod = f"{folder}.{mod_name}"
+            out_col = f"{folder[:3].upper()}.{mod_name}"
 
             try:
                 mod = __import__(full_mod, fromlist=["signal"])
                 fn = getattr(mod, "signal", None)
                 if fn is None or not callable(fn):
                     skipped += 1
+                    errors.append(f"{mod_name}: no signal fn")
+                    continue
+            except ImportError as e:
+                errors.append(f"{mod_name}: import {str(e)[:40]}")
+                skipped += 1
+                continue
+            except Exception as e:
+                errors.append(f"{mod_name}: {str(e)[:40]}")
+                skipped += 1
+                continue
+
+            success = False
+            last_err = None
+            for args_try in arg_patterns:
+                try:
+                    res = fn(p.copy(), *args_try, out_col)
+                    if res is not None and isinstance(res, pd.DataFrame):
+                        new_cols = [c for c in res.columns if c not in orig_cols]
+                        if new_cols:
+                            val = res[new_cols[0]].iloc[-1]
+                            results[out_col] = None if pd.isna(val) else float(val)
+                            called += 1
+                            success = True
+                            break
+                except (TypeError, IndexError) as e:
+                    last_err = type(e).__name__
+                    continue
+                except Exception as e:
+                    last_err = str(e)[:30]
                     continue
 
-                sig = inspect.signature(fn)
-                params = list(sig.parameters.keys())
-                # params biasanya ['args'] (varargs)
-                # Default args: p, n=14, factor_name
-                # Coba panggil dengan default params dari getattr(mod, 'PARAMS', [])
-                params_from_mod = getattr(mod, "PARAMS", None)
-
-                # Strategy: coba beberapa variasi
-                out_col = f"{folder[:3].upper()}.{mod_name}"
-                res = None
-                for attempt in [
-                    (),  # coba tanpa extra args
-                    (14,),  # 1 numeric
-                    (14, 2),  # 2 numeric
-                    (14, 2, 3),  # 3 numeric
-                ]:
-                    try:
-                        res = fn(p.copy(), *attempt, out_col)
-                        if res is not None and out_col in res.columns:
-                            break
-                        res = None
-                    except TypeError:
-                        continue
-                    except Exception:
-                        res = None
-                        break
-
-                if res is not None and out_col in res.columns:
-                    try:
-                        val = res[out_col].iloc[-1]
-                        results[out_col] = None if pd.isna(val) else float(val)
-                        called += 1
-                    except Exception:
-                        skipped += 1
-                else:
-                    skipped += 1
-            except ImportError as e:
-                errors.append(f"{full_mod}: import error ({str(e)[:30]})")
-            except Exception as e:
-                errors.append(f"{full_mod}: {str(e)[:40]}")
+            if not success:
                 skipped += 1
+                errors.append(f"{mod_name}: {last_err or 'no new col'}")
 
-    results["_errors"] = errors[:15] if errors else None
+    results["_errors"] = errors[:30] if errors else None
     results["_count"] = called
     results["_skipped"] = skipped
     return results
@@ -1352,6 +1359,228 @@ def compute_quantstats(tk):
     return results
 
 
+
+# ===== TA-LIB DIRECT + FINTA HELPERS =====
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_talib_direct(tk):
+    """Enumerate SEMUA fungsi TA-Lib via abstract.Function (~150+)."""
+    try:
+        import talib
+        from talib import abstract
+    except ImportError as e:
+        return {"_error": f"Install: pip install TA-Lib ({e})"}
+
+    df_p = fetch_prices(tk)
+    if df_p is None or df_p.empty:
+        return {"_error": "No price data"}
+
+    # abstract.Function expects standard OHLCV column names (capitalize)
+    df_ta = df_p.copy()
+    df_ta.columns = [str(c).capitalize() for c in df_ta.columns]
+
+    results = {}
+    errors = []
+    n_called = 0
+    n_failed = 0
+
+    for name in talib.get_functions():
+        try:
+            fn = abstract.Function(name)
+            result = fn(df_ta)
+
+            if result is None:
+                n_failed += 1
+                continue
+
+            if isinstance(result, pd.Series):
+                val = result.iloc[-1] if len(result) > 0 else None
+                if val is not None:
+                    results[f"TL.{name}"] = None if pd.isna(val) else float(val)
+                    n_called += 1
+            elif isinstance(result, pd.DataFrame):
+                for col in result.columns:
+                    try:
+                        val = result[col].iloc[-1]
+                        results[f"TL.{name}.{col}"] = None if pd.isna(val) else float(val)
+                    except Exception:
+                        pass
+                n_called += 1
+            elif isinstance(result, tuple):
+                for i, item in enumerate(result):
+                    try:
+                        if hasattr(item, "iloc"):
+                            val = item.iloc[-1]
+                        else:
+                            val = item
+                        results[f"TL.{name}.{i}"] = None if val is None or pd.isna(val) else float(val)
+                    except Exception:
+                        pass
+                n_called += 1
+            elif isinstance(result, (int, float)):
+                results[f"TL.{name}"] = float(result)
+                n_called += 1
+        except Exception as e:
+            errors.append(f"{name}: {str(e)[:30]}")
+            n_failed += 1
+
+    results["_count"] = n_called
+    results["_failed"] = n_failed
+    results["_errors"] = errors[:20] if errors else None
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_finta(tk):
+    """80+ indikator dari finta library."""
+    try:
+        from finta import TA
+    except ImportError as e:
+        return {"_error": f"Install: pip install finta ({e})"}
+
+    df_p = fetch_prices(tk)
+    if df_p is None or df_p.empty:
+        return {"_error": "No price data"}
+
+    # finta expects lowercase columns
+    df = df_p.copy()
+    df.columns = [str(c).lower() for c in df.columns]
+
+    results = {}
+    errors = []
+    called = 0
+
+    # Daftar method finta (yang populer)
+    methods = [
+        "SMA", "EMA", "WMA", "HMA", "VWAP", "VWAP_", "TP",
+        "MACD", "PPO", "ROC", "RSI", "IFT_RSI", "MOM", "CCI", "CMO",
+        "STOCH", "STOCHRSI", "WILLIAMS", "ULTOSC",
+        "ADX", "DMI", "SAR", "TRIX", "DPO", "KST", "TDS", "BOP",
+        "BBANDS", "BBW", "ATR", "TR", "KC", "CHANDELIER",
+        "OBV", "ADL", "CMF", "MFI", "VZO", "FVE", "EOM", "VOL",
+        "FISH", "KAMA", "IMO", "PIVOT", "PIVOT_FIB", "DO",
+        "CHAIKIN", "CFTP", "ALMA", "SMMS", "WWS", "CI", "ERI",
+    ]
+
+    for name in methods:
+        fn = getattr(TA, name, None)
+        if fn is None:
+            continue
+        try:
+            result = fn(df)
+            if result is None:
+                continue
+            if isinstance(result, pd.Series):
+                val = result.iloc[-1] if len(result) > 0 else None
+                if val is not None:
+                    results[f"FINTA.{name}"] = None if pd.isna(val) else float(val)
+                    called += 1
+            elif isinstance(result, pd.DataFrame):
+                for col in result.columns:
+                    try:
+                        val = result[col].iloc[-1]
+                        results[f"FINTA.{name}.{col}"] = None if pd.isna(val) else float(val)
+                    except Exception:
+                        pass
+                called += 1
+            elif isinstance(result, (int, float)):
+                results[f"FINTA.{name}"] = float(result)
+                called += 1
+        except Exception as e:
+            errors.append(f"{name}: {str(e)[:30]}")
+
+    results["_count"] = called
+    results["_errors"] = errors[:20] if errors else None
+    return results
+
+
+
+# ===== STOCKSTATS HELPER =====
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_stockstats(tk):
+    """40+ indikator dari stockstats."""
+    try:
+        from stockstats import wrap
+    except ImportError as e:
+        return {"_error": f"Install: pip install stockstats ({e})"}
+
+    df_p = fetch_prices(tk)
+    if df_p is None or df_p.empty:
+        return {"_error": "No price data"}
+
+    df = df_p.copy()
+    df.columns = [str(c).lower() for c in df.columns]
+    if "volume" not in df.columns:
+        df["volume"] = 0
+    if "amount" not in df.columns:
+        df["amount"] = df["close"] * df["volume"]
+
+    try:
+        stock = wrap(df)
+    except Exception as e:
+        return {"_error": f"wrap() failed: {e}"}
+
+    indicator_cols = [
+        "close", "high", "low", "open", "volume", "amount",
+        "rsi", "rsi_6", "rsi_12", "rsi_24",
+        "macd", "macds", "macdh",
+        "kdjk", "kdjd", "kdjj", "kdjk_9_3_3", "kdjd_9_3_3", "kdjj_9_3_3",
+        "cr", "wr", "wr_6", "wr_10",
+        "cci", "cci_14",
+        "tr", "atr", "atr_14",
+        "mfi", "mfi_14",
+        "vwma", "vwma_14",
+        "chom", "chom_14",
+        "ppo", "ppo_12_26",
+        "stoch", "stoch_14",
+        "stochrsi", "stochrsi_14",
+        "supertrend", "supertrend_ub", "supertrend_lb",
+        "boll", "boll_ub", "boll_lb",
+        "boll_20_2", "boll_ub_20_2", "boll_lb_20_2",
+        "roc", "roc_10", "roc_12",
+        "trix", "trix_15", "trix_12",
+        "adx", "adx_6", "adx_12", "adx_14",
+        "aroon", "aroon_25",
+        "aroon_up", "aroon_down",
+        "psl", "psl_12",
+        "br", "ar", "br_26", "ar_26",
+        "pdi", "mdi", "dx", "dx_14",
+        "force_index", "force_index_13",
+        "pvt", "nvi", "obv",
+        "wr_14", "mfi_15",
+        "ema_12", "ema_26", "sma_12", "sma_20", "sma_50",
+        "wr_6_10", "cci_12",
+        "macd_12_26", "macds_12_26", "macdh_12_26",
+        "macd_5_35", "macds_5_35",
+        "boll_20_2_2", "sma_7", "sma_25",
+    ]
+
+    results = {}
+    errors = []
+    called = 0
+
+    # Deduplicate (order preserved)
+    seen = set()
+    cols_to_try = []
+    for c in indicator_cols:
+        if c not in seen and c not in ("close", "high", "low", "open", "volume", "amount"):
+            cols_to_try.append(c)
+            seen.add(c)
+
+    for col in cols_to_try:
+        try:
+            series = stock[col]
+            if series is not None and len(series) > 0:
+                val = series.iloc[-1]
+                results[f"SS.{col}"] = None if pd.isna(val) else float(val)
+                called += 1
+        except Exception as e:
+            errors.append(f"{col}: {str(e)[:30]}")
+
+    results["_count"] = called
+    results["_errors"] = errors[:20] if errors else None
+    return results
+
+
 # ===== MAIN =====
 with st.spinner(f"Mengambil data {tk_jk}..."):
     df_p = fetch_prices(tk_jk)
@@ -1428,7 +1657,8 @@ tabs = st.tabs([
     "💰 Fundamental", "🕵️ Bandarmology", "📰 Sentiment",
     "⚠️ Risk", "🌐 Context", "📐 Pivot/SR", "📋 SEMUA (ALL)",
     "🕵️ Bandar & Flow (Stockbit)",
-    "📊 540 QOHLCV", "🕯️ Tulip CDL", "📈 QuantStats"
+    "📊 540 QOHLCV", "🕯️ Tulip CDL", "📈 QuantStats",
+    "📊 TA-Lib 150", "📊 Finta 80", "📊 StockStats"
 ])
 
 with tabs[0]:
@@ -1762,6 +1992,110 @@ with tabs[13]:
     else:
         qs_clean = {k: v for k, v in qstats.items() if not k.startswith("_")}
         render_all(qs_clean, include_nan=True, height=600)
+
+with tabs[14]:
+    st.subheader("📊 TA-Lib Direct (150+ fungsi)")
+    st.caption("Enumerasi semua 150+ fungsi TA-Lib via abstract.Function — Overlap, Momentum, Volume, Volatility, Price, Cycle, Pattern Recognition (61 CDL)")
+    with st.spinner("Menjalankan semua TA-Lib functions..."):
+        talib_data = compute_talib_direct(tk_jk)
+    if "_error" in talib_data:
+        st.error(talib_data["_error"])
+    else:
+        tl_clean = {k: v for k, v in talib_data.items() if not k.startswith("_")}
+        c1, c2 = st.columns(2)
+        c1.metric("✅ Berhasil", talib_data.get("_count", 0))
+        c2.metric("⚠️ Gagal", talib_data.get("_failed", 0))
+        render_all(tl_clean, include_nan=True, height=700)
+        if talib_data.get("_errors"):
+            with st.expander("⚠️ Error detail"):
+                for e in talib_data["_errors"]:
+                    st.text(e)
+
+with tabs[15]:
+    st.subheader("📊 Finta (80+ indikator)")
+    st.caption("Indikator dari finta library — SMA/EMA/WMA/HMA, MACD, RSI, IFT_RSI, BBANDS, ATR, ADX, STOCH, MFI, VWAP, PIVOT, dll")
+    with st.spinner("Menjalankan semua Finta methods..."):
+        finta_data = compute_finta(tk_jk)
+    if "_error" in finta_data:
+        st.error(finta_data["_error"])
+    else:
+        fn_clean = {k: v for k, v in finta_data.items() if not k.startswith("_")}
+        c1, c2 = st.columns(2)
+        c1.metric("✅ Berhasil", finta_data.get("_count", 0))
+        c2.metric("Total", len(fn_clean))
+        render_all(fn_clean, include_nan=True, height=700)
+        if finta_data.get("_errors"):
+            with st.expander("⚠️ Error detail"):
+                for e in finta_data["_errors"]:
+                    st.text(e)
+
+with tabs[16]:
+    st.subheader("📊 StockStats (40+ indikator)")
+    st.caption("RSI 6/12/24, MACD, KDJ, ATR, Supertrend, MFI, PPO, CHOM, STOCH, Bollinger, AROON, PSL, ADX, NVI, OBV, PVT, dll")
+    with st.spinner("Menjalankan StockStats..."):
+        ss_data = compute_stockstats(tk_jk)
+    if "_error" in ss_data:
+        st.error(ss_data["_error"])
+    else:
+        ss_clean = {k: v for k, v in ss_data.items() if not k.startswith("_")}
+        c1 = st.metric("✅ Berhasil", ss_data.get("_count", 0))
+        render_all(ss_clean, include_nan=True, height=600)
+        if ss_data.get("_errors"):
+            with st.expander("⚠️ Error detail"):
+                for e in ss_data["_errors"]:
+                    st.text(e)
+
+with tabs[14]:
+    st.subheader("📊 TA-Lib Direct (150+ fungsi)")
+    st.caption("Enumerasi semua 150+ fungsi TA-Lib via abstract.Function — Overlap, Momentum, Volume, Volatility, Price, Cycle, Pattern Recognition (61 CDL)")
+    with st.spinner("Menjalankan semua TA-Lib functions..."):
+        talib_data = compute_talib_direct(tk_jk)
+    if "_error" in talib_data:
+        st.error(talib_data["_error"])
+    else:
+        tl_clean = {k: v for k, v in talib_data.items() if not k.startswith("_")}
+        c1, c2 = st.columns(2)
+        c1.metric("✅ Berhasil", talib_data.get("_count", 0))
+        c2.metric("⚠️ Gagal", talib_data.get("_failed", 0))
+        render_all(tl_clean, include_nan=True, height=700)
+        if talib_data.get("_errors"):
+            with st.expander("⚠️ Error detail"):
+                for e in talib_data["_errors"]:
+                    st.text(e)
+
+with tabs[15]:
+    st.subheader("📊 Finta (80+ indikator)")
+    st.caption("Indikator dari finta library — SMA/EMA/WMA/HMA, MACD, RSI, IFT_RSI, BBANDS, ATR, ADX, STOCH, MFI, VWAP, PIVOT, dll")
+    with st.spinner("Menjalankan semua Finta methods..."):
+        finta_data = compute_finta(tk_jk)
+    if "_error" in finta_data:
+        st.error(finta_data["_error"])
+    else:
+        fn_clean = {k: v for k, v in finta_data.items() if not k.startswith("_")}
+        c1, c2 = st.columns(2)
+        c1.metric("✅ Berhasil", finta_data.get("_count", 0))
+        c2.metric("Total", len(fn_clean))
+        render_all(fn_clean, include_nan=True, height=700)
+        if finta_data.get("_errors"):
+            with st.expander("⚠️ Error detail"):
+                for e in finta_data["_errors"]:
+                    st.text(e)
+
+with tabs[16]:
+    st.subheader("📊 StockStats (40+ indikator)")
+    st.caption("RSI 6/12/24, MACD, KDJ, ATR, Supertrend, MFI, PPO, CHOM, STOCH, Bollinger, AROON, PSL, ADX, NVI, OBV, PVT, dll")
+    with st.spinner("Menjalankan StockStats..."):
+        ss_data = compute_stockstats(tk_jk)
+    if "_error" in ss_data:
+        st.error(ss_data["_error"])
+    else:
+        ss_clean = {k: v for k, v in ss_data.items() if not k.startswith("_")}
+        c1 = st.metric("✅ Berhasil", ss_data.get("_count", 0))
+        render_all(ss_clean, include_nan=True, height=600)
+        if ss_data.get("_errors"):
+            with st.expander("⚠️ Error detail"):
+                for e in ss_data["_errors"]:
+                    st.text(e)
 
 # Export ALL (including NaN)
 all_data = {}
