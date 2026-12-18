@@ -1,5 +1,6 @@
 """101_Everything_Analyzer — ALL indicators including NaN."""
 import streamlit as st
+from streamlit_autorefresh import st_autorefresh
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -13,6 +14,15 @@ from curl_cffi import requests as curl_requests
 st.set_page_config(page_title="All-In-One Stock Analyzer", page_icon="🎯", layout="wide")
 st.title("🎯 All-In-One Stock Analyzer")
 st.caption("Satu input ticker → SEMUA indikator (370+ TA, 62 CDL, 74 Screener, Fundamental, Bandarmology, Sentiment, Risk, Context, Pivot) + Total Score")
+
+
+# === AUTO-REFRESH (2 menit) ===
+st_autorefresh(interval=120_000, key="idx_auto_refresh")
+_c1, _c2 = st.columns([3, 1])
+with _c2:
+    if st.button("🔄 Refresh data sekarang", width="stretch"):
+        st.cache_data.clear()
+        st.rerun()
 
 DB = "/home/server/idx-super-app/stock_data.db"
 DATA_DIR = "/home/server/idx-super-app/data"
@@ -34,38 +44,39 @@ else:
 tk_jk = f"{ticker}.JK"
 
 # ===== CACHE HELPERS =====
-@st.cache_data(ttl=600, show_spinner=False)
+# HYBRID_FETCH_PRICES_V2 — DB + yfinance unified
+@st.cache_data(ttl=120, show_spinner=False)
 def fetch_prices(tk):
+    """Hybrid fetch: yfinance (intraday) + DB EOD. DB wins for overlapping dates.
+
+    DB data dari file resmi IDX "Ringkasan Saham" lebih akurat untuk IDX stocks
+    dibanding yfinance, jadi DB yang menang saat tanggal sama.
+    """
     try:
-        s = curl_requests.Session(impersonate="chrome110")
-        df = yf.Ticker(tk, session=s).history(period="1y", auto_adjust=False)
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-        df = df.dropna(subset=["Close"])
-        if df is not None and len(df) > 0:
+        from utils.data_hybrid import fetch_prices_hybrid
+        df = fetch_prices_hybrid(tk, use_yfinance=True, use_db=True)
+        if df is not None and not df.empty:
             return df
     except Exception:
         pass
+    # Fallback: yfinance only
     try:
-        s = curl_requests.Session(impersonate="chrome110")
-        df = yf.download(tk, period="1y", progress=False, auto_adjust=False, session=s)
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-        df = df.dropna(subset=["Close"])
-        if df is not None and len(df) > 0:
-            return df
-    except Exception:
-        pass
-    try:
-        df = yf.download(tk, period="1y", progress=False, auto_adjust=False)
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-        df = df.dropna(subset=["Close"])
-        if df is not None and len(df) > 0:
-            return df
+        import yfinance as yf
+        try:
+            s = curl_requests.Session(impersonate="chrome110")
+            df = yf.Ticker(tk, session=s).history(period="1y", auto_adjust=False)
+        except Exception:
+            df = yf.download(tk, period="1y", progress=False, auto_adjust=False)
+        if df is not None and not df.empty:
+            if isinstance(df.columns, pd.MultiIndex):
+                df.columns = df.columns.get_level_values(0)
+            df = df.dropna(subset=["Close"])
+            if len(df) > 0:
+                return df
     except Exception:
         pass
     return pd.DataFrame()
+
 
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_info(tk):
@@ -4939,3 +4950,165 @@ st.download_button(
     mime="text/csv",
 )
 st.caption("💡 Cache 10 menit. NaN di CSV ditulis sebagai 'NaN'.")
+
+
+# ==================== PINE_TA (TradingView-compatible) ====================
+# Modul: utils/analyzer/ext_pineta.py
+# Ditambahkan otomatis oleh /tmp/integrate_pineta.py
+# Docs: pip install pine_ta
+try:
+    from utils.analyzer.ext_pineta import compute_pine_ta
+    _tk_pine = st.session_state.get("ev3_last_tk", "")
+    if _tk_pine:
+        st.divider()
+        st.header("🌲 Pine TA — TradingView-compatible indicators")
+        st.caption(
+            "Dihitung dengan aturan identik TradingView (RMA, EMA, warm-up). "
+            "Gunakan untuk cross-validasi dengan chart TradingView."
+        )
+        _pine_data = compute_pine_ta(f"{_tk_pine}.JK")
+        if _pine_data.get("_error"):
+            st.warning(f"⚠️ {_pine_data['_error']}")
+        else:
+            render_all(_pine_data, include_nan=True)
+            _pine_errs = _pine_data.get("_errors")
+            if _pine_errs:
+                with st.expander(f"⚠️ {len(_pine_errs)} indikator gagal dihitung"):
+                    for e in _pine_errs:
+                        st.text(e)
+except ImportError as _e:
+    st.warning(f"pine_ta belum terinstal atau module tidak ditemukan: {_e}")
+except Exception as _e:
+    st.error(f"Error Pine TA section: {_e}")
+
+
+# ==================== DATA HYBRID (yfinance + DB + Excel) ====================
+try:
+    from utils.data_hybrid import (
+        fetch_prices_hybrid, fetch_db_latest_bandar,
+        latest_db_date, latest_excel_date, latest_db_stats
+    )
+    _tk_h = st.session_state.get("ev3_last_tk", "")
+    if _tk_h:
+        st.divider()
+        st.header("🔗 Data Hybrid — yfinance + DB EOD + Excel")
+        _stats = latest_db_stats()
+        _db_date = latest_db_date()
+        _xls_date = latest_excel_date() or "(kosong)"
+        st.caption(
+            f"📊 DB: {_stats.get('rows', 0):,} baris · {_stats.get('tickers', 0)} ticker · "
+            f"{_stats.get('days', 0)} hari · EOD terbaru: **{_db_date}** · "
+            f"Excel terbaru: **{_xls_date}**"
+        )
+        _hyb = fetch_prices_hybrid(f"{_tk_h}.JK", use_yfinance=True, use_db=True)
+        if _hyb is not None and not _hyb.empty:
+            _last_close = float(_hyb['Close'].iloc[-1])
+            _last_date = _hyb.index[-1].strftime('%Y-%m-%d')
+            _first_date = _hyb.index[0].strftime('%Y-%m-%d')
+            _c1, _c2, _c3 = st.columns(3)
+            _c1.metric("Harga terakhir", f"Rp {_last_close:,.0f}")
+            _c2.metric("Tanggal bar terakhir", _last_date)
+            _c3.metric("Rentang data", f"{_first_date} → {_last_date}")
+            st.dataframe(_hyb.tail(10), width="stretch")
+
+        # Bandar snapshot dari DB
+        _bandar = fetch_db_latest_bandar(_tk_h)
+        if _bandar:
+            st.subheader("🕵️ Bandar (snapshot EOD terbaru dari DB)")
+            _bcols = st.columns(4)
+            _bcols[0].metric("Foreign Buy", f"{( _bandar.get('foreign_buy') or 0):,.0f}")
+            _bcols[1].metric("Foreign Sell", f"{(_bandar.get('foreign_sell') or 0):,.0f}")
+            _fnet = (_bandar.get('foreign_buy') or 0) - (_bandar.get('foreign_sell') or 0)
+            _bcols[2].metric("Foreign Net", f"{_fnet:+,.0f}",
+                             delta_color="normal" if _fnet >= 0 else "inverse")
+            _bcols[3].metric("Bid / Offer", f"{(_bandar.get('bid') or 0):,.0f} / {(_bandar.get('offer') or 0):,.0f}")
+            st.caption(f"Tanggal EOD: {_bandar.get('date')} · source: {_bandar.get('source_file')}")
+except ImportError as _e:
+    st.warning(f"Module data_hybrid belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error data hybrid: {_e}")
+
+
+# ==================== ALL EXTERNAL INDICATORS (V1) ====================
+# ALL_INDICATORS_EXT_V1 — numta + quantjourney + tulip + pyindicators + talipp
+try:
+    from utils.analyzer.ext_numta import compute_numta
+    from utils.analyzer.ext_quantjourney import compute_quantjourney
+    from utils.analyzer.ext_tulip import compute_tulip_indicators
+    from utils.analyzer.ext_pyindicators import compute_pyindicators
+    from utils.analyzer.ext_talipp import compute_talipp
+
+    _tk_all = st.session_state.get("ev3_last_tk", "")
+    if _tk_all:
+        st.divider()
+        st.header("🧩 Indikator Tambahan (numta + quantjourney + tulip + pyindicators + talipp)")
+        st.caption(
+            "Kumpulan indikator dari library eksternal yang belum ada di pandas_ta. "
+            "Masing-masing punya keunikan: numta (streaming), quantjourney (Numba), "
+            "tulip-rs (100+ indikator), pyindicators (NWE, Order Blocks), talipp (incremental)."
+        )
+
+        _tabs = st.tabs([
+            "📊 numta", "⚡ quantjourney", "🌷 tulip-rs",
+            "🎯 pyindicators", "📈 talipp"
+        ])
+
+        with _tabs[0]:
+            _r = compute_numta(f"{_tk_all}.JK")
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                render_all(_r, include_nan=True)
+                if _r.get("_errors"):
+                    with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                        for e in _r["_errors"]:
+                            st.text(e)
+
+        with _tabs[1]:
+            _r = compute_quantjourney(f"{_tk_all}.JK")
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                render_all(_r, include_nan=True)
+                if _r.get("_errors"):
+                    with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                        for e in _r["_errors"]:
+                            st.text(e)
+
+        with _tabs[2]:
+            _r = compute_tulip_indicators(f"{_tk_all}.JK")
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                render_all(_r, include_nan=True)
+                if _r.get("_errors"):
+                    with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                        for e in _r["_errors"]:
+                            st.text(e)
+
+        with _tabs[3]:
+            _r = compute_pyindicators(f"{_tk_all}.JK")
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                render_all(_r, include_nan=True)
+                if _r.get("_errors"):
+                    with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                        for e in _r["_errors"]:
+                            st.text(e)
+
+        with _tabs[4]:
+            _r = compute_talipp(f"{_tk_all}.JK")
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                render_all(_r, include_nan=True)
+                if _r.get("_errors"):
+                    with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                        for e in _r["_errors"]:
+                            st.text(e)
+
+except ImportError as _e:
+    st.warning(f"Beberapa module belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error tambahan indikator: {_e}")
