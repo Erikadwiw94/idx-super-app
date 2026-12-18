@@ -2960,6 +2960,933 @@ def compute_trend_alignment(tk):
     return results
 
 
+# ===== 3 NEW PRACTICAL HELPERS =====
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_trade_setup(tk):
+    """Entry, Stop Loss, Take Profit, position sizing, R:R based on ATR + S/R."""
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 30:
+        return {"_error": "Need 30+ bars"}
+    c = df["Close"].astype(float)
+    h = df["High"].astype(float); l = df["Low"].astype(float)
+    current = float(c.iloc[-1])
+    results = {"Current_Price": current}
+
+    # ATR
+    try:
+        import pandas_ta_classic as ta
+        atr = float(ta.atr(h, l, c, length=14).iloc[-1])
+        results["ATR_14"] = round(atr, 2)
+    except Exception:
+        atr = current * 0.02
+        results["ATR_14"] = round(atr, 2)
+
+    # SMA (trend direction)
+    sma20 = float(c.rolling(20).mean().iloc[-1]) if len(c) >= 20 else current
+    sma50 = float(c.rolling(50).mean().iloc[-1]) if len(c) >= 50 else current
+    results["SMA20"] = round(sma20, 2)
+    results["SMA50"] = round(sma50, 2)
+    trend = "UP" if current > sma20 > sma50 else ("DOWN" if current < sma20 < sma50 else "SIDEWAYS")
+    results["Trend"] = trend
+
+    # Support / Resistance simple (20-day swing)
+    support_20 = float(l.tail(20).min())
+    resistance_20 = float(h.tail(20).max())
+    results["Support_20d"] = round(support_20, 2)
+    results["Resistance_20d"] = round(resistance_20, 2)
+
+    # Entry plan
+    if trend == "UP":
+        results["Setup_Type"] = "🟢 LONG (Uptrend)"
+        results["Entry_Price"] = round(current, 2)
+        results["Stop_Loss"] = round(max(support_20 * 0.99, current - 2 * atr), 2)
+        results["Take_Profit_1"] = round(current + 1.5 * atr, 2)
+        results["Take_Profit_2"] = round(resistance_20 * 1.01, 2) if resistance_20 > current else round(current + 3 * atr, 2)
+        results["Risk_per_Share"] = round(current - results["Stop_Loss"], 2)
+        results["Reward_1_per_Share"] = round(results["Take_Profit_1"] - current, 2)
+        results["R_R_Ratio_TP1"] = round(results["Reward_1_per_Share"] / results["Risk_per_Share"], 2) if results["Risk_per_Share"] > 0 else None
+    elif trend == "DOWN":
+        results["Setup_Type"] = "🔴 SHORT/AVOID (Downtrend)"
+        results["Entry_Price"] = round(current, 2)
+        results["Stop_Loss"] = round(min(resistance_20 * 1.01, current + 2 * atr), 2)
+        results["Take_Profit_1"] = round(current - 1.5 * atr, 2)
+        results["Take_Profit_2"] = round(support_20 * 0.99, 2) if support_20 < current else round(current - 3 * atr, 2)
+        results["Risk_per_Share"] = round(results["Stop_Loss"] - current, 2)
+        results["Reward_1_per_Share"] = round(current - results["Take_Profit_1"], 2)
+        results["R_R_Ratio_TP1"] = round(results["Reward_1_per_Share"] / results["Risk_per_Share"], 2) if results["Risk_per_Share"] > 0 else None
+    else:
+        results["Setup_Type"] = "⚪ SIDEWAYS — WAIT for breakout/breakdown"
+        results["Entry_Breakout_UP"] = round(resistance_20 * 1.01, 2)
+        results["Entry_Breakdown_DOWN"] = round(support_20 * 0.99, 2)
+        results["Stop_Loss_Breakout"] = round(resistance_20 * 0.98, 2)
+        results["Take_Profit_Breakout"] = round(resistance_20 + 2 * atr, 2)
+
+    # Position sizing (IDX: 1 lot = 100 shares)
+    for risk_pct in [1.0, 2.0, 3.0]:
+        capital = 10_000_000  # Rp 10 juta default
+        risk_rp = capital * risk_pct / 100
+        risk_ps = results.get("Risk_per_Share", 0)
+        if risk_ps and risk_ps > 0:
+            shares = int(risk_rp / risk_ps)
+            lots = shares // 100
+            results[f"Position_Lots_Risk_{risk_pct}%"] = int(lots)
+            results[f"Position_Value_Rp_Risk_{risk_pct}%"] = int(lots * 100 * current)
+
+    results["Note"] = "Simulasi dengan modal Rp 10 juta (ubah sesuai kebutuhan)"
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_backtest_quick(tk, fast=20, slow=50):
+    """Simple MA crossover backtest — win rate, CAGR, max DD, Sharpe."""
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < slow + 20:
+        return {"_error": f"Need {slow+20}+ bars"}
+    c = df["Close"].astype(float).copy()
+    sma_fast = c.rolling(fast).mean()
+    sma_slow = c.rolling(slow).mean()
+
+    # Signal: 1 when fast > slow, 0 otherwise
+    signal = (sma_fast > sma_slow).astype(int)
+    # Shift 1 to avoid look-ahead
+    position = signal.shift(1).fillna(0)
+    # Returns
+    rets = c.pct_change().fillna(0)
+    strat_rets = rets * position
+
+    # Equity curve
+    equity = (1 + strat_rets).cumprod()
+    buy_hold = (1 + rets).cumprod()
+
+    total_ret = float((equity.iloc[-1] - 1) * 100)
+    buy_hold_ret = float((buy_hold.iloc[-1] - 1) * 100)
+    n_days = len(c)
+    years = n_days / 252
+    cagr = (float(equity.iloc[-1]) ** (1 / years) - 1) * 100 if years > 0 else 0
+
+    # Trade stats
+    trades = []
+    in_pos = False
+    entry_price = 0
+    for i in range(len(c)):
+        if position.iloc[i] == 1 and not in_pos:
+            in_pos = True
+            entry_price = c.iloc[i]
+        elif position.iloc[i] == 0 and in_pos:
+            in_pos = False
+            exit_price = c.iloc[i]
+            trades.append((exit_price - entry_price) / entry_price * 100)
+    if in_pos:
+        trades.append((c.iloc[-1] - entry_price) / entry_price * 100)
+
+    win_rate = sum(1 for t in trades if t > 0) / len(trades) * 100 if trades else 0
+    avg_win = sum(t for t in trades if t > 0) / max(1, sum(1 for t in trades if t > 0))
+    avg_loss = sum(t for t in trades if t < 0) / max(1, sum(1 for t in trades if t < 0))
+
+    # Max drawdown
+    cummax = equity.cummax()
+    dd = (equity - cummax) / cummax
+    max_dd = float(dd.min() * 100)
+
+    # Sharpe (annualized)
+    sharpe = float(strat_rets.mean() / strat_rets.std() * np.sqrt(252)) if strat_rets.std() > 0 else 0
+
+    return {
+        "Strategy": f"SMA {fast}/{slow} Crossover",
+        "Total_Return_%": round(total_ret, 2),
+        "Buy_Hold_Return_%": round(buy_hold_ret, 2),
+        "Alpha_vs_Buy_Hold_%": round(total_ret - buy_hold_ret, 2),
+        "CAGR_%": round(cagr, 2),
+        "Max_Drawdown_%": round(max_dd, 2),
+        "Sharpe_Ratio": round(sharpe, 2),
+        "Num_Trades": len(trades),
+        "Win_Rate_%": round(win_rate, 1),
+        "Avg_Win_%": round(avg_win, 2) if trades else None,
+        "Avg_Loss_%": round(avg_loss, 2) if trades else None,
+        "Best_Trade_%": round(max(trades), 2) if trades else None,
+        "Worst_Trade_%": round(min(trades), 2) if trades else None,
+        "Current_Position": "IN MARKET (LONG)" if position.iloc[-1] == 1 else "CASH (OUT)",
+    }
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def compute_sector_rotation(tk):
+    """Compare stock performance vs sector index."""
+    import yfinance as yf
+    info = fetch_info(tk)
+    sector = info.get("sector", "")
+    # Sector index proxies on IDX
+    SECTOR_ETF = {
+        "Financial Services": "BBCA.JK",
+        "Communication Services": "TLKM.JK",
+        "Consumer Defensive": "UNVR.JK",
+        "Basic Materials": "ANTM.JK",
+        "Energy": "ADRO.JK",
+        "Consumer Cyclical": "ASII.JK",
+        "Industrials": "SMGR.JK",
+        "Healthcare": "KLBF.JK",
+        "Technology": "GOTO.JK",
+        "Real Estate": "BSDE.JK",
+        "Utilities": "PGAS.JK",
+    }
+    proxy = SECTOR_ETF.get(sector)
+    if not proxy:
+        return {"_error": f"Sector '{sector}' tidak ada proxy"}
+
+    df_s = fetch_prices(tk)
+    if df_s is None or df_s.empty:
+        return {"_error": "No stock data"}
+
+    try:
+        df_p = yf.Ticker(proxy).history(period="1y", auto_adjust=False)
+        if df_p.empty:
+            return {"_error": f"Proxy {proxy} tidak dapat data"}
+    except Exception as e:
+        return {"_error": f"Proxy fetch: {e}"}
+
+    results = {"Sector": sector, "Sector_Proxy": proxy}
+    for label, days in [("1W", 5), ("1M", 21), ("3M", 63), ("6M", 126), ("1Y", 252)]:
+        if len(df_s) >= days + 1 and len(df_p) >= days + 1:
+            s_ret = (df_s["Close"].iloc[-1] - df_s["Close"].iloc[-days-1]) / df_s["Close"].iloc[-days-1] * 100
+            p_ret = (df_p["Close"].iloc[-1] - df_p["Close"].iloc[-days-1]) / df_p["Close"].iloc[-days-1] * 100
+            alpha = s_ret - p_ret
+            results[f"{label}_Stock_%"] = round(float(s_ret), 2)
+            results[f"{label}_Sector_%"] = round(float(p_ret), 2)
+            results[f"{label}_Alpha_%"] = round(float(alpha), 2)
+            results[f"{label}_Relative"] = "🟢 OUTPERFORM" if alpha > 0 else "🔴 UNDERPERFORM"
+
+    # Rotation verdict
+    alphas = [results.get(f"{l}_Alpha_%") for l in ["1M", "3M", "6M"]]
+    alphas = [a for a in alphas if a is not None]
+    if alphas:
+        avg_a = sum(alphas) / len(alphas)
+        results["Avg_Alpha_3M_6M_%"] = round(avg_a, 2)
+        if avg_a > 5:
+            results["Rotation_Status"] = "🟢 LEADER — saham outperform sektor secara konsisten"
+        elif avg_a > -5:
+            results["Rotation_Status"] = "🟡 IN LINE — performa sejalan dengan sektor"
+        else:
+            results["Rotation_Status"] = "🔴 LAGGARD — saham underperform sektor"
+    return results
+
+
+# ===== DIVERGENCE / WYCKOFF / SMC HELPERS =====
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_divergence(tk):
+    from scipy.signal import find_peaks
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 60:
+        return {"_error": "Need 60+ bars"}
+    try:
+        import pandas_ta_classic as ta
+    except ImportError:
+        return {"_error": "Need pandas_ta_classic"}
+
+    c = df["Close"].astype(float)
+    v = df["Volume"].astype(float)
+    rsi = ta.rsi(c, 14)
+    macd_df = ta.macd(c, 12, 26, 9)
+    macd_h = macd_df.iloc[:, 2] if macd_df is not None else None
+    obv = ta.obv(c, v)
+
+    cv = c.values
+    prom = max(float(c.std()) * 0.5, float(c.mean()) * 0.01) if c.std() > 0 else 0.001
+    try:
+        low_peaks, _ = find_peaks(-cv, distance=10, prominence=prom)
+        high_peaks, _ = find_peaks(cv, distance=10, prominence=prom)
+    except Exception as e:
+        return {"_error": f"find_peaks: {e}"}
+
+    def find_div(price_s, ind_s, peaks_idx, is_bull):
+        if ind_s is None or len(peaks_idx) < 2: return None
+        p1, p2 = peaks_idx[-2], peaks_idx[-1]
+        pv1, pv2 = float(price_s.iloc[p1]), float(price_s.iloc[p2])
+        iv1, iv2 = ind_s.iloc[p1], ind_s.iloc[p2]
+        if pd.isna(iv1) or pd.isna(iv2): return None
+        if is_bull and pv2 < pv1 and iv2 > iv1:
+            return {"type": "BULLISH", "str": abs(iv2-iv1)/max(abs(iv1),1e-9)*100,
+                    "p1": pv1, "p2": pv2, "i1": float(iv1), "i2": float(iv2),
+                    "d1": str(price_s.index[p1].date()), "d2": str(price_s.index[p2].date())}
+        if not is_bull and pv2 > pv1 and iv2 < iv1:
+            return {"type": "BEARISH", "str": abs(iv2-iv1)/max(abs(iv1),1e-9)*100,
+                    "p1": pv1, "p2": pv2, "i1": float(iv1), "i2": float(iv2),
+                    "d1": str(price_s.index[p1].date()), "d2": str(price_s.index[p2].date())}
+        return None
+
+    results = {}
+    n_bull = n_bear = 0
+    for name, ind in [("RSI", rsi), ("MACD", macd_h), ("OBV", obv)]:
+        bd = find_div(c, ind, low_peaks, True)
+        if bd:
+            n_bull += 1
+            results[f"Bullish_{name}_Divergence"] = f"✅ {bd['type']} (strength {bd['str']:.1f}%)"
+            results[f"Bullish_{name}_Detail"] = f"{bd['d1']} → {bd['d2']} | Price {bd['p1']:.0f}→{bd['p2']:.0f} | Ind {bd['i1']:.2f}→{bd['i2']:.2f}"
+        else:
+            results[f"Bullish_{name}_Divergence"] = "—"
+        sd = find_div(c, ind, high_peaks, False)
+        if sd:
+            n_bear += 1
+            results[f"Bearish_{name}_Divergence"] = f"✅ {sd['type']} (strength {sd['str']:.1f}%)"
+            results[f"Bearish_{name}_Detail"] = f"{sd['d1']} → {sd['d2']} | Price {sd['p1']:.0f}→{sd['p2']:.0f} | Ind {sd['i1']:.2f}→{sd['i2']:.2f}"
+        else:
+            results[f"Bearish_{name}_Divergence"] = "—"
+
+    results["Summary_Bullish_Divergences"] = n_bull
+    results["Summary_Bearish_Divergences"] = n_bear
+    results["Summary_Verdict"] = (
+        "🟢 BULLISH REVERSAL SIGNAL — multiple bullish divergences" if n_bull >= 2 and n_bear == 0 else
+        "🔴 BEARISH REVERSAL SIGNAL — multiple bearish divergences" if n_bear >= 2 and n_bull == 0 else
+        "⚠️ MIXED — divergences both sides" if n_bull >= 1 and n_bear >= 1 else
+        "🟡 Single divergence detected" if n_bull + n_bear >= 1 else
+        "⚪ No significant divergence"
+    )
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_wyckoff_phase(tk):
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 60:
+        return {"_error": "Need 60+ bars"}
+    c = df["Close"].astype(float)
+    h = df["High"].astype(float); l = df["Low"].astype(float); v = df["Volume"].astype(float)
+    current = float(c.iloc[-1])
+
+    n = len(df)
+    recent_n = min(60, n // 2)
+    prior_n = min(140, n - recent_n)
+    recent = df.tail(recent_n)
+    prior = df.iloc[-(recent_n + prior_n):-recent_n] if prior_n > 10 else recent
+
+    price_chg = (c.iloc[-1] - c.iloc[-recent_n]) / c.iloc[-recent_n] * 100 if c.iloc[-recent_n] > 0 else 0
+    recent_vol = float(v.tail(recent_n).mean())
+    prior_vol = float(v.iloc[-(recent_n + prior_n):-recent_n].mean()) if prior_n > 10 else recent_vol
+    vol_chg = (recent_vol / prior_vol - 1) * 100 if prior_vol > 0 else 0
+    recent_range = (float(recent["High"].max()) - float(recent["Low"].min())) / float(recent["Close"].mean()) * 100
+    prior_range = (float(prior["High"].max()) - float(prior["Low"].min())) / float(prior["Close"].mean()) * 100 if len(prior) > 10 else recent_range
+
+    try:
+        import pandas_ta_classic as ta
+        rsi = float(ta.rsi(c, 14).iloc[-1])
+    except Exception:
+        rsi = 50.0
+
+    results = {
+        "Current_Price": round(current, 2),
+        "Price_Change_60d_%": round(float(price_chg), 2),
+        "Volume_Change_60d_%": round(float(vol_chg), 2),
+        "Price_Range_Recent_%": round(float(recent_range), 2),
+        "Price_Range_Prior_%": round(float(prior_range), 2),
+        "RSI_14": round(rsi, 2),
+    }
+
+    if abs(price_chg) < 10 and vol_chg < -20 and rsi < 50 and recent_range < prior_range:
+        phase = "🟡 ACCUMULATION — Sideways, low vol, low RSI (building base)"
+        action = "Prepare to buy on breakout above range high"
+        score = 55
+    elif price_chg > 10 and vol_chg > 20 and rsi > 50:
+        phase = "🟢 MARKUP — Rising price, rising volume (bull trend)"
+        action = "Ride trend, trail stop below SMA20"
+        score = 80
+    elif abs(price_chg) < 10 and rsi > 60 and recent_range < prior_range:
+        phase = "🟠 DISTRIBUTION — Sideways at top, overbought (selling pressure)"
+        action = "Consider taking profit / tightening stop"
+        score = 35
+    elif price_chg < -10 and vol_chg > 0 and rsi < 50:
+        phase = "🔴 MARKDOWN — Falling price, rising volume (bear trend)"
+        action = "Stay cash, wait for accumulation signs"
+        score = 20
+    else:
+        phase = "⚪ TRANSITIONAL — Mixed signals"
+        action = "Wait for clearer phase"
+        score = 50
+
+    results["Wyckoff_Phase"] = phase
+    results["Recommended_Action"] = action
+    results["Phase_Score"] = score
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_smc(tk):
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 50:
+        return {"_error": "Need 50+ bars"}
+    df = df.tail(100).copy()
+    h = df["High"].astype(float).values
+    l = df["Low"].astype(float).values
+    c = df["Close"].astype(float).values
+    o = df["Open"].astype(float).values
+    current = c[-1]
+
+    bull_fvg = []; bear_fvg = []
+    for i in range(1, len(df) - 1):
+        if l[i+1] > h[i-1]:
+            filled = bool(l[-5:].min() <= h[i-1]) if len(l) >= 5 else False
+            bull_fvg.append({"date": str(df.index[i].date()), "low": float(h[i-1]),
+                             "high": float(l[i+1]), "mid": float((h[i-1]+l[i+1])/2), "filled": filled})
+        if h[i+1] < l[i-1]:
+            filled = bool(h[-5:].max() >= l[i-1]) if len(h) >= 5 else False
+            bear_fvg.append({"date": str(df.index[i].date()), "low": float(h[i+1]),
+                             "high": float(l[i-1]), "mid": float((h[i+1]+l[i-1])/2), "filled": filled})
+
+    unfilled_bull = [f for f in bull_fvg if not f["filled"]]
+    unfilled_bear = [f for f in bear_fvg if not f["filled"]]
+
+    bull_ob = []; bear_ob = []
+    for i in range(1, min(20, len(df) - 3)):
+        idx = -i - 2
+        if c[idx] < o[idx] and c[idx+1] > h[idx] and c[idx+2] > c[idx+1]:
+            bull_ob.append({"date": str(df.index[idx].date()), "low": float(l[idx]),
+                            "high": float(h[idx]), "strength": float((c[idx+2]-l[idx])/max(l[idx],1e-9)*100)})
+        if c[idx] > o[idx] and c[idx+1] < l[idx] and c[idx+2] < c[idx+1]:
+            bear_ob.append({"date": str(df.index[idx].date()), "low": float(l[idx]),
+                            "high": float(h[idx]), "strength": float((h[idx]-c[idx+2])/max(h[idx],1e-9)*100)})
+
+    results = {
+        "Current_Price": round(float(current), 2),
+        "Bullish_FVG_Unfilled": len(unfilled_bull),
+        "Bearish_FVG_Unfilled": len(unfilled_bear),
+        "Bullish_Order_Blocks": len(bull_ob),
+        "Bearish_Order_Blocks": len(bear_ob),
+    }
+
+    if unfilled_bull:
+        near = sorted(unfilled_bull, key=lambda x: abs(x["mid"] - current))[0]
+        results["Nearest_Bullish_FVG"] = f"{near['low']:.0f} – {near['high']:.0f} (mid {near['mid']:.0f}) · {near['date']}"
+        results["Nearest_Bullish_FVG_Dist_%"] = round((near["mid"]-current)/current*100, 2)
+    if unfilled_bear:
+        near = sorted(unfilled_bear, key=lambda x: abs(x["mid"] - current))[0]
+        results["Nearest_Bearish_FVG"] = f"{near['low']:.0f} – {near['high']:.0f} (mid {near['mid']:.0f}) · {near['date']}"
+        results["Nearest_Bearish_FVG_Dist_%"] = round((near["mid"]-current)/current*100, 2)
+    if bull_ob:
+        n = sorted(bull_ob, key=lambda x: abs(x["high"]-current))[0]
+        results["Nearest_Bullish_OB"] = f"{n['low']:.0f} – {n['high']:.0f} (strength {n['strength']:.1f}%) · {n['date']}"
+    if bear_ob:
+        n = sorted(bear_ob, key=lambda x: abs(x["low"]-current))[0]
+        results["Nearest_Bearish_OB"] = f"{n['low']:.0f} – {n['high']:.0f} (strength {n['strength']:.1f}%) · {n['date']}"
+
+    return results
+
+
+# ===== 8 MORE ADVANCED HELPERS =====
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_advanced_risk(tk):
+    """Treynor, Jensen Alpha, Ulcer, Pain, Martin, K-Ratio, Capture Ratios, Downside Dev."""
+    import yfinance as yf
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 60:
+        return {"_error": "Need 60+ bars"}
+    rets = df["Close"].astype(float).pct_change().dropna()
+    if len(rets) < 30: return {"_error": "Not enough returns"}
+
+    ann_ret = rets.mean() * 252
+    ann_vol = rets.std() * np.sqrt(252)
+    rf = 0.065  # IDX risk-free
+    results = {"Annual_Return_%": round(ann_ret*100, 2), "Annual_Vol_%": round(ann_vol*100, 2)}
+
+    # Try IHSG for beta
+    beta = None
+    alpha = None
+    try:
+        ihsg = yf.Ticker("^JKSE").history(period="1y", auto_adjust=False)
+        if not ihsg.empty:
+            ir = ihsg["Close"].pct_change().dropna()
+            common = rets.index.intersection(ir.index)
+            if len(common) > 30:
+                sr = rets.loc[common]; ir2 = ir.loc[common]
+                cov = np.cov(sr, ir2)[0][1]
+                var_i = ir2.var()
+                beta = cov / var_i if var_i > 0 else None
+                if beta is not None:
+                    alpha = (sr.mean() - beta * ir2.mean()) * 252
+                    results["Beta_IHSG"] = round(float(beta), 3)
+                    results["Jensen_Alpha_%"] = round(float(alpha * 100), 2)
+    except Exception:
+        pass
+
+    # Treynor = (return - rf) / beta
+    if beta and beta != 0:
+        results["Treynor_Ratio"] = round((ann_ret - rf) / beta, 3)
+
+    # Downside deviation
+    neg = rets[rets < 0]
+    dd_ann = neg.std() * np.sqrt(252) if len(neg) > 0 else 0
+    results["Downside_Dev_%"] = round(float(dd_ann * 100), 2)
+
+    # Sortino
+    if dd_ann > 0:
+        results["Sortino"] = round((ann_ret - rf) / dd_ann, 2)
+
+    # Ulcer Index (RMS of drawdowns)
+    cummax = df["Close"].astype(float).cummax()
+    dd_pct = ((df["Close"].astype(float) - cummax) / cummax) * 100
+    ulcer = float(np.sqrt((dd_pct ** 2).mean()))
+    results["Ulcer_Index"] = round(ulcer, 2)
+
+    # Martin Ratio = (return - rf) / Ulcer
+    if ulcer > 0:
+        results["Martin_Ratio"] = round((ann_ret - rf) / (ulcer / 100), 3)
+
+    # Pain Index = mean of drawdowns
+    pain = float(abs(dd_pct.mean()))
+    results["Pain_Index"] = round(pain, 2)
+    if pain > 0:
+        results["Pain_Ratio"] = round((ann_ret - rf) / (pain / 100), 3)
+
+    # K-Ratio (equity curve smoothness)
+    equity = (1 + rets).cumprod()
+    x = np.arange(len(equity))
+    try:
+        slope, intercept = np.polyfit(x, equity, 1)
+        residuals = equity - (slope * x + intercept)
+        se = np.sqrt(np.sum(residuals ** 2) / (len(equity) - 2))
+        k_ratio = slope / se if se > 0 else 0
+        results["K_Ratio"] = round(float(k_ratio), 3)
+    except Exception:
+        pass
+
+    # Capture ratios (vs IHSG)
+    try:
+        ihsg = yf.Ticker("^JKSE").history(period="1y", auto_adjust=False)
+        if not ihsg.empty:
+            ir = ihsg["Close"].pct_change().dropna()
+            common = rets.index.intersection(ir.index)
+            if len(common) > 30:
+                sr = rets.loc[common]; ir2 = ir.loc[common]
+                up = ir2 > 0; down = ir2 < 0
+                if up.sum() > 0:
+                    up_capture = (sr[up].mean() / ir2[up].mean()) * 100 if ir2[up].mean() != 0 else None
+                    results["Up_Capture_%"] = round(float(up_capture), 2) if up_capture else None
+                if down.sum() > 0:
+                    dn_capture = (sr[down].mean() / ir2[down].mean()) * 100 if ir2[down].mean() != 0 else None
+                    results["Down_Capture_%"] = round(float(dn_capture), 2) if dn_capture else None
+                if results.get("Up_Capture_%") and results.get("Down_Capture_%"):
+                    results["Capture_Ratio"] = round(results["Up_Capture_%"] / abs(results["Down_Capture_%"]), 2)
+                    results["Capture_Verdict"] = "🟢 Strong" if results["Capture_Ratio"] > 1.2 else "🟡 Balanced" if results["Capture_Ratio"] > 0.8 else "🔴 Weak"
+    except Exception:
+        pass
+
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_monte_carlo(tk, n_sims=1000, horizon=30):
+    """Monte Carlo forward price simulation with bootstrap."""
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 60:
+        return {"_error": "Need 60+ bars"}
+    rets = df["Close"].astype(float).pct_change().dropna()
+    if len(rets) < 30: return {"_error": "Not enough returns"}
+
+    current = float(df["Close"].iloc[-1])
+    mu = rets.mean()
+    sigma = rets.std()
+
+    # Bootstrap: sample returns with replacement
+    rng = np.random.default_rng(42)
+    sim_rets = rng.choice(rets.values, size=(n_sims, horizon), replace=True)
+    sim_prices = current * np.cumprod(1 + sim_rets, axis=1)
+    final_prices = sim_prices[:, -1]
+
+    results = {
+        "Current_Price": round(current, 2),
+        "Simulations": n_sims,
+        "Horizon_Days": horizon,
+        "Expected_Price": round(float(final_prices.mean()), 2),
+        "Median_Price": round(float(np.median(final_prices)), 2),
+        "P5_Price": round(float(np.percentile(final_prices, 5)), 2),
+        "P25_Price": round(float(np.percentile(final_prices, 25)), 2),
+        "P75_Price": round(float(np.percentile(final_prices, 75)), 2),
+        "P95_Price": round(float(np.percentile(final_prices, 95)), 2),
+        "VaR_95_%": round(float((np.percentile(final_prices, 5) - current) / current * 100), 2),
+        "CVaR_95_%": round(float((final_prices[final_prices <= np.percentile(final_prices, 5)].mean() - current) / current * 100), 2),
+        "Prob_Profit_%": round(float((final_prices > current).mean() * 100), 2),
+        "Prob_10pct_Up_%": round(float((final_prices > current * 1.10).mean() * 100), 2),
+        "Prob_10pct_Down_%": round(float((final_prices < current * 0.90).mean() * 100), 2),
+        "Expected_Return_%": round(float((final_prices.mean() - current) / current * 100), 2),
+    }
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_kelly_criterion(tk):
+    """Kelly Criterion for optimal position sizing."""
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 60:
+        return {"_error": "Need 60+ bars"}
+    rets = df["Close"].astype(float).pct_change().dropna()
+    wins = rets[rets > 0]
+    losses = rets[rets < 0]
+    if len(wins) == 0 or len(losses) == 0:
+        return {"_error": "Not enough wins/losses"}
+
+    win_rate = len(wins) / len(rets)
+    avg_win = wins.mean()
+    avg_loss = abs(losses.mean())
+    if avg_loss == 0: return {"_error": "avg_loss zero"}
+
+    win_loss_ratio = avg_win / avg_loss
+    kelly = win_rate - (1 - win_rate) / win_loss_ratio
+    half_kelly = kelly / 2
+    quarter_kelly = kelly / 4
+
+    # Risk of ruin (approximate)
+    # Simplified: probability of losing entire bankroll if betting Kelly
+    p = win_rate
+    q = 1 - p
+    b = win_loss_ratio
+
+    results = {
+        "Total_Returns_Count": len(rets),
+        "Win_Rate_%": round(win_rate * 100, 2),
+        "Win_Count": len(wins),
+        "Loss_Count": len(losses),
+        "Avg_Win_%": round(avg_win * 100, 2),
+        "Avg_Loss_%": round(avg_loss * 100, 2),
+        "Win_Loss_Ratio": round(win_loss_ratio, 2),
+        "Kelly_%": round(kelly * 100, 2),
+        "Half_Kelly_%": round(half_kelly * 100, 2),
+        "Quarter_Kelly_%": round(quarter_kelly * 100, 2),
+    }
+    if kelly < 0:
+        results["Recommendation"] = "🔴 NEGATIVE KELLY — do NOT trade (edge is negative)"
+    elif kelly < 0.05:
+        results["Recommendation"] = "🟡 Very small edge — minimal position (≤5%)"
+    elif kelly < 0.15:
+        results["Recommendation"] = "🟢 Modest edge — quarter-Kelly recommended"
+    elif kelly < 0.30:
+        results["Recommendation"] = "🟢 Good edge — half-Kelly recommended"
+    else:
+        results["Recommendation"] = "⚠️ Very high Kelly — market may be noisy, use half-Kelly"
+
+    # Expected growth rate
+    if kelly > 0:
+        growth = p * np.log(1 + b * kelly) + q * np.log(1 - kelly)
+        results["Expected_Growth_Rate_%"] = round(float(growth * 252 * 100), 2)
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_volatility_cone(tk):
+    """Volatility term structure + cone percentiles."""
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 120:
+        return {"_error": "Need 120+ bars"}
+    c = df["Close"].astype(float)
+    rets = c.pct_change().dropna()
+    results = {"Current_Vol_20d_%": round(float(rets.tail(20).std() * np.sqrt(252) * 100), 2)}
+
+    for window in [5, 10, 20, 30, 60, 90]:
+        if len(rets) >= window:
+            rv = rets.tail(window).std() * np.sqrt(252) * 100
+            # Historical percentile
+            rolling = rets.rolling(window).std() * np.sqrt(252) * 100
+            rolling = rolling.dropna()
+            if len(rolling) > 10:
+                pct = (rolling < rv).mean() * 100
+                p25 = rolling.quantile(0.25)
+                p50 = rolling.quantile(0.50)
+                p75 = rolling.quantile(0.75)
+                p95 = rolling.quantile(0.95)
+                results[f"Vol_{window}d_%"] = round(float(rv), 2)
+                results[f"Vol_{window}d_Percentile"] = round(float(pct), 1)
+                results[f"Vol_{window}d_P25"] = round(float(p25), 2)
+                results[f"Vol_{window}d_P50"] = round(float(p50), 2)
+                results[f"Vol_{window}d_P75"] = round(float(p75), 2)
+                results[f"Vol_{window}d_P95"] = round(float(p95), 2)
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_autocorr_variance(tk):
+    """Autocorrelation + Variance Ratio Test — random walk vs trending."""
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 100:
+        return {"_error": "Need 100+ bars"}
+    rets = df["Close"].astype(float).pct_change().dropna()
+    if len(rets) < 60: return {"_error": "Not enough returns"}
+
+    results = {}
+    # Autocorrelation at lags
+    for lag in [1, 2, 5, 10, 20]:
+        try:
+            ac = rets.autocorr(lag=lag)
+            results[f"Autocorr_Lag_{lag}"] = round(float(ac), 4) if not pd.isna(ac) else None
+        except Exception:
+            pass
+
+    # Variance Ratio Test (Lo & MacKinlay)
+    # VR(q) = Var(q-period return) / (q × Var(1-period return))
+    # If VR > 1: trending; VR < 1: mean reverting; VR = 1: random walk
+    var_1 = rets.var()
+    if var_1 > 0:
+        for q in [2, 5, 10, 20]:
+            if len(rets) > q * 2:
+                q_rets = rets.rolling(q).sum().dropna()
+                var_q = q_rets.var()
+                vr = var_q / (q * var_1) if var_1 > 0 else 0
+                results[f"VR_{q}"] = round(float(vr), 3)
+
+        # Z-stat for VR(5)
+        if "VR_5" in results:
+            vr5 = results["VR_5"]
+            n = len(rets)
+            # Approximate z-stat
+            var_diff = 2 * (2 * 5 - 1) * (5 - 1) / (3 * 5 * n) if n > 0 else 0
+            z_stat = (vr5 - 1) / np.sqrt(var_diff) if var_diff > 0 else 0
+            results["VR_5_Z_Stat"] = round(float(z_stat), 2)
+            if abs(z_stat) > 1.96:
+                if vr5 > 1:
+                    results["VR_5_Verdict"] = "🟢 TRENDING (Variance Ratio > 1, significant)"
+                else:
+                    results["VR_5_Verdict"] = "🟡 MEAN REVERTING (Variance Ratio < 1)"
+            else:
+                results["VR_5_Verdict"] = "⚪ Random walk (Variance Ratio ≈ 1)"
+
+    # Hurst Exponent (R/S method)
+    try:
+        n_vals = [10, 20, 40, 80]
+        rs_vals = []
+        for n in n_vals:
+            if len(rets) < n:
+                continue
+            segments = len(rets) // n
+            rs_avg = []
+            for i in range(segments):
+                seg = rets.iloc[i*n:(i+1)*n].values
+                mean = seg.mean()
+                dev = seg - mean
+                y = np.cumsum(dev)
+                R = y.max() - y.min()
+                S = seg.std()
+                if S > 0:
+                    rs_avg.append(R / S)
+            if rs_avg:
+                rs_vals.append((n, np.mean(rs_avg)))
+        if len(rs_vals) >= 3:
+            log_n = np.log([x[0] for x in rs_vals])
+            log_rs = np.log([x[1] for x in rs_vals])
+            H, _ = np.polyfit(log_n, log_rs, 1)
+            results["Hurst_Exponent"] = round(float(H), 3)
+            if H > 0.55:
+                results["Hurst_Verdict"] = f"🟢 TRENDING (H={H:.2f} > 0.5) — momentum works"
+            elif H < 0.45:
+                results["Hurst_Verdict"] = f"🟡 MEAN REVERTING (H={H:.2f} < 0.5) — range trades work"
+            else:
+                results["Hurst_Verdict"] = f"⚪ RANDOM WALK (H={H:.2f} ≈ 0.5)"
+    except Exception:
+        pass
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_renko_pnf(tk):
+    """Renko bricks + Point & Figure — trend clarity."""
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 30:
+        return {"_error": "Need 30+ bars"}
+    c = df["Close"].astype(float).values
+    h = df["High"].astype(float).values
+    l = df["Low"].astype(float).values
+    current = float(c[-1])
+
+    # Renko brick size = ATR(14) rounded
+    try:
+        import pandas_ta_classic as ta
+        brick = float(ta.atr(df["High"], df["Low"], df["Close"], length=14).iloc[-1])
+    except Exception:
+        brick = current * 0.02
+    brick = max(brick, 0.01)
+
+    # Build Renko bricks
+    bricks = []
+    if len(c) > 0:
+        start = c[0]
+        up_ref = np.floor(start / brick) * brick + brick
+        dn_ref = np.floor(start / brick) * brick
+        trend = None
+        for i in range(1, len(c)):
+            price = c[i]
+            if trend is None or trend == "up":
+                while price >= up_ref:
+                    bricks.append({"price": float(up_ref), "dir": "up"})
+                    trend = "up"
+                    dn_ref = up_ref - brick
+                    up_ref = up_ref + brick
+            if trend is None or trend == "down":
+                while price <= dn_ref:
+                    bricks.append({"price": float(dn_ref), "dir": "down"})
+                    trend = "down"
+                    up_ref = dn_ref + brick
+                    dn_ref = dn_ref - brick
+
+    # Recent trend
+    last_bricks = bricks[-10:] if bricks else []
+    up_count = sum(1 for b in last_bricks if b["dir"] == "up")
+    dn_count = sum(1 for b in last_bricks if b["dir"] == "down")
+
+    results = {
+        "Current_Price": round(current, 2),
+        "Brick_Size_ATR14": round(brick, 2),
+        "Total_Bricks": len(bricks),
+        "Last_10_Up_Bricks": up_count,
+        "Last_10_Down_Bricks": dn_count,
+    }
+    if last_bricks:
+        results["Last_Brick_Price"] = round(last_bricks[-1]["price"], 2)
+        results["Last_Brick_Direction"] = "🟢 UP" if last_bricks[-1]["dir"] == "up" else "🔴 DOWN"
+        results["Renko_Trend"] = "🟢 UPTREND" if up_count > dn_count else "🔴 DOWNTREND" if dn_count > up_count else "⚪ Sideways"
+
+    # Consecutive same-direction bricks (strong trend)
+    if last_bricks:
+        streak = 0
+        last_dir = last_bricks[-1]["dir"]
+        for b in reversed(last_bricks):
+            if b["dir"] == last_dir: streak += 1
+            else: break
+        results["Consecutive_Bricks"] = streak
+        results["Trend_Strength"] = "🟢 Very strong" if streak >= 5 else "🟡 Strong" if streak >= 3 else "⚪ Weak"
+
+    # Point & Figure (simple)
+    box_size = brick
+    reversal = 3
+    try:
+        columns = []
+        cur_col = {"high": float(h[0]), "low": float(l[0]), "dir": "X"}
+        for i in range(1, len(c)):
+            p = c[i]
+            if cur_col["dir"] == "X":
+                if p > cur_col["high"]:
+                    new_h = cur_col["high"]
+                    while new_h + box_size <= p:
+                        new_h += box_size
+                    cur_col["high"] = new_h
+                elif p < cur_col["high"] - (reversal * box_size):
+                    columns.append(cur_col)
+                    cur_col = {"high": cur_col["high"] - box_size, "low": p, "dir": "O"}
+            else:
+                if p < cur_col["low"]:
+                    new_l = cur_col["low"]
+                    while new_l - box_size >= p:
+                        new_l -= box_size
+                    cur_col["low"] = new_l
+                elif p > cur_col["low"] + (reversal * box_size):
+                    columns.append(cur_col)
+                    cur_col = {"high": p, "low": cur_col["low"] + box_size, "dir": "X"}
+        columns.append(cur_col)
+        results["P&F_Columns"] = len(columns)
+        if columns:
+            results["P&F_Last_Dir"] = "🟢 X (Up)" if columns[-1]["dir"] == "X" else "🔴 O (Down)"
+            results["P&F_Last_High"] = round(columns[-1]["high"], 2)
+            results["P&F_Last_Low"] = round(columns[-1]["low"], 2)
+    except Exception:
+        pass
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_efficiency_linreg(tk):
+    """Kaufman Efficiency Ratio + Linear Regression Slope/R²."""
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 30:
+        return {"_error": "Need 30+ bars"}
+    c = df["Close"].astype(float)
+    results = {"Current_Price": round(float(c.iloc[-1]), 2)}
+
+    # Kaufman Efficiency Ratio (10-period)
+    for period in [10, 20]:
+        if len(c) >= period + 1:
+            change = abs(c.iloc[-1] - c.iloc[-period - 1])
+            volatility = c.diff().abs().tail(period).sum()
+            er = change / volatility if volatility > 0 else 0
+            results[f"Kaufman_ER_{period}"] = round(float(er), 3)
+            results[f"ER_{period}_Verdict"] = (
+                "🟢 STRONG TREND" if er > 0.5 else
+                "🟡 Moderate trend" if er > 0.3 else
+                "🔴 Choppy/Ranging" if er > 0.15 else
+                "🔴 Very choppy"
+            )
+
+    # Linear regression on last 60 days
+    period = min(60, len(c))
+    y = c.tail(period).values
+    x = np.arange(period)
+    try:
+        slope, intercept = np.polyfit(x, y, 1)
+        y_pred = slope * x + intercept
+        ss_res = np.sum((y - y_pred) ** 2)
+        ss_tot = np.sum((y - y.mean()) ** 2)
+        r2 = 1 - (ss_res / ss_tot) if ss_tot > 0 else 0
+        results["LinReg_Slope_per_day"] = round(float(slope), 2)
+        results["LinReg_Slope_%_per_day"] = round(float(slope / y.mean() * 100), 3)
+        results["LinReg_R2"] = round(float(r2), 3)
+        results["LinReg_Interpretation"] = (
+            "🟢 Very strong trend" if r2 > 0.8 and slope > 0 else
+            "🟢 Strong uptrend" if r2 > 0.6 and slope > 0 else
+            "🔴 Strong downtrend" if r2 > 0.6 and slope < 0 else
+            "🟡 Weak trend" if r2 > 0.3 else
+            "🔴 No clear trend (noisy)"
+        )
+        # Forecast next 10 days
+        forecast_price = slope * (period + 10) + intercept
+        results["Forecast_10d"] = round(float(forecast_price), 2)
+        results["Forecast_10d_%"] = round(float((forecast_price - c.iloc[-1]) / c.iloc[-1] * 100), 2)
+    except Exception as e:
+        results["_errors"] = [str(e)[:60]]
+    return results
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_fib_extensions(tk):
+    """Fibonacci extensions for target prices (127.2%, 161.8%, 261.8%)."""
+    df = fetch_prices(tk)
+    if df is None or df.empty or len(df) < 50:
+        return {"_error": "Need 50+ bars"}
+    lookback = min(120, len(df))
+    recent = df.tail(lookback)
+    swing_high = float(recent["High"].max())
+    swing_low = float(recent["Low"].min())
+    swing_high_dt = recent["High"].idxmax()
+    swing_low_dt = recent["Low"].idxmin()
+    is_uptrend = swing_high_dt > swing_low_dt
+    diff = swing_high - swing_low
+    if diff <= 0: return {"_error": "Invalid range"}
+    current = float(df["Close"].iloc[-1])
+
+    results = {
+        "Swing_High": round(swing_high, 2),
+        "Swing_Low": round(swing_low, 2),
+        "Swing_High_Date": str(swing_high_dt.date()),
+        "Swing_Low_Date": str(swing_low_dt.date()),
+        "Direction": "Uptrend (extensions UP from retracement)" if is_uptrend else "Downtrend (extensions DOWN from retracement)",
+        "Current_Price": round(current, 2),
+        "Range": round(diff, 2),
+    }
+
+    # If uptrend: retracement from high to low → extensions from low
+    # Extension targets calculated from the 100% retracement level
+    if is_uptrend:
+        # Retracement levels: high - level × diff
+        # Extensions: high + (level-1) × diff (if level > 1)
+        for level in [1.272, 1.618, 2.0, 2.618, 3.0]:
+            ext_price = swing_low + level * diff
+            results[f"Extension_{level:.3f}"] = round(ext_price, 2)
+            results[f"Extension_{level:.3f}_Upside_%"] = round((ext_price - current) / current * 100, 2)
+        results["Primary_Target"] = round(swing_low + 1.618 * diff, 2)
+        results["Secondary_Target"] = round(swing_low + 2.0 * diff, 2)
+    else:
+        # Downtrend: extensions down from high
+        for level in [1.272, 1.618, 2.0, 2.618, 3.0]:
+            ext_price = swing_high - level * diff
+            results[f"Extension_{level:.3f}"] = round(ext_price, 2)
+            results[f"Extension_{level:.3f}_Downside_%"] = round((ext_price - current) / current * 100, 2)
+        results["Primary_Target"] = round(swing_high - 1.618 * diff, 2)
+        results["Secondary_Target"] = round(swing_high - 2.0 * diff, 2)
+
+    return results
+
+
 # ===== MAIN =====
 with st.spinner(f"Mengambil data {tk_jk}..."):
     df_p = fetch_prices(tk_jk)
@@ -3031,37 +3958,26 @@ with st.expander("📊 Breakdown Skor per Kategori", expanded=False):
     sc4.metric("📰 Sentiment (10%)", f"{scores['sentiment']}/100")
     sc5.metric("🎯 Screener (10%)", f"{scores['screener']}/100")
 
-tabs = st.tabs([
-    "📊 TA (ALL)", "🕯️ Candlestick", "🎯 Screener 74",
-    "💰 Fundamental", "🕵️ Bandarmology", "📰 Sentiment",
-    "⚠️ Risk", "🌐 Context", "📐 Pivot/SR", "📋 SEMUA (ALL)",
-    "🕵️ Bandar & Flow (Stockbit)",
-    "📊 540 QOHLCV", "🕯️ Tulip CDL", "📈 QuantStats",
-    "📊 TA-Lib 150", "📊 Finta 80", "📊 StockStats",
-    "🕵️ AI-Saham (IDX Pro)",
-    "💰 Financial Ratios (136+)",
-    "💸 Valuation Extended (7 Models)",
-    "📈 Chart Patterns",
-    "🔊 Volume Profile",
-    "🌐 Relative Strength",
-    "📊 Market Breadth",
-    "🕵️ Insider & Ownership",
-    "📅 Calendar & Actions",
-    "📊 Analyst & Estimates",
-    "📄 Financial Statements",
-    "📅 Seasonality",
-    "🔗 Correlation Matrix",
-    "📐 Fibonacci",
-    "📏 S/R Clusters",
-    "📊 Multi-Timeframe",
-    "👥 Peer Comparison",
-    "🌊 Market Regime",
-    "💰 Dividend Extended",
-    "⚖️ Relative Valuation",
-    "📈 Trend Alignment"
-])
 
-with tabs[0]:
+
+# ===== KONSOLIDASI TAB (dropdown grup + tab) =====
+TAB_LABELS = ['📊 TA (ALL)', '🕯️ Candlestick', '🎯 Screener 74', '💰 Fundamental', '🕵️ Bandarmology', '📰 Sentiment', '⚠️ Risk', '🌐 Context', '📐 Pivot/SR', '📋 SEMUA (ALL)', '🕵️ Bandar & Flow (Stockbit)', '📊 540 QOHLCV', '🕯️ Tulip CDL', '📈 QuantStats', '📊 TA-Lib 150', '📊 Finta 80', '📊 StockStats', '🕵️ AI-Saham (IDX Pro)', '💰 Financial Ratios (136+)', '💸 Valuation Extended (7 Models)', '📈 Chart Patterns', '🔊 Volume Profile', '🌐 Relative Strength', '📊 Market Breadth', '🕵️ Insider & Ownership', '📅 Calendar & Actions', '📊 Analyst & Estimates', '📄 Financial Statements', '📅 Seasonality', '🔗 Correlation Matrix', '📐 Fibonacci', '📏 S/R Clusters', '📊 Multi-Timeframe', '👥 Peer Comparison', '🌊 Market Regime', '💰 Dividend Extended', '⚖️ Relative Valuation', '📈 Trend Alignment', '🎯 Trade Setup', '📊 Backtest Quick', '📊 Sector Rotation', '📉 Divergence', '🌊 Wyckoff Phase', '💎 Smart Money Concepts', '📊 Advanced Risk Metrics', '🎲 Monte Carlo', '🎯 Kelly Criterion', '📈 Volatility Cone', '📉 Autocorrelation + VR Test', '🧱 Renko & P&F', '⚡ Efficiency Ratio + LinReg', '📐 Fibonacci Extensions']
+TAB_GROUPS = {'📊 Technical': [0, 1, 11, 14, 15, 16, 22, 49, 51], '🕵️ Bandar & Flow': [4, 10, 21, 23, 24], '💰 Fundamental & Valuation': [3, 18, 19, 27, 35, 36], '📊 Multi-Frame & Peer': [32, 33, 34, 37], '📅 Patterns & Context': [20, 25, 28, 29, 30, 31], '📰 Analyst & Sentiment': [5, 26], '🎯 Screener & Risk': [2, 6, 7, 8, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50], '🕵️ AI & Misc': [12, 13, 17], '📋 All-in-One': [9]}
+
+_c1, _c2 = st.columns([1, 2])
+with _c1:
+    _selected_group = st.selectbox("📂 Grup Indikator:", list(TAB_GROUPS.keys()), key="an_group")
+with _c2:
+    _members = TAB_GROUPS[_selected_group]
+    _member_labels = [TAB_LABELS[i] for i in _members]
+    _selected_label = st.selectbox("📊 Tab:", _member_labels, key="an_tab")
+    _selected_idx = TAB_LABELS.index(_selected_label)
+
+st.caption(f"💡 {len(TAB_LABELS)} total tab · {len(TAB_GROUPS)} grup · dipilih: **{_selected_label}**")
+
+
+
+if _selected_idx == 0:
     st.subheader("📊 Semua Indikator Teknikal (pandas_ta catalog)")
     if ta_all and "_error" in ta_all:
         st.error(ta_all["_error"])
@@ -3069,11 +3985,11 @@ with tabs[0]:
         render_all(ta_all or {}, include_nan=show_nan, height=700)
     st.caption("💡 NaN ditampilkan dengan marker ⚠️ NaN")
 
-with tabs[1]:
+if _selected_idx == 1:
     st.subheader("🕯️ Candlestick Patterns (~60 patterns)")
     render_all(cdl_all or {}, include_nan=show_nan, height=600)
 
-with tabs[2]:
+if _selected_idx == 2:
     st.subheader("🎯 Super Screener 74 (extended)")
     if screener:
         df_sc = pd.DataFrame(screener)
@@ -3092,16 +4008,16 @@ with tabs[2]:
     else:
         st.warning("Screener tidak dapat dievaluasi.")
 
-with tabs[3]:
+if _selected_idx == 3:
     st.subheader("💰 Fundamental (Extended — PEG, EV/EBITDA, DCF, FCF Yield, Graham)")
     render_all(fund_ext or {}, include_nan=show_nan, height=700)
 
-with tabs[4]:
+if _selected_idx == 4:
     st.subheader("🕵️ Bandarmology (dari DB)")
     if bandar: render_all(bandar, include_nan=show_nan, height=500)
     else: st.warning("Data bandarmology tidak ada. Import via 99_📥_Import_Data.")
 
-with tabs[5]:
+if _selected_idx == 5:
     st.subheader("📰 Sentiment")
     render_all(sentiment, include_nan=show_nan)
     if news:
@@ -3109,12 +4025,12 @@ with tabs[5]:
         for n in news[:10]:
             st.markdown(f"- **{n.get('title', '?')}** · {n.get('publisher', '')}")
 
-with tabs[6]:
+if _selected_idx == 6:
     st.subheader("⚠️ Risk (Extended — Sortino, Calmar, VaR, CVaR, Beta, Alpha, Info Ratio)")
     risk_only = {k: v for k, v in (stat_risk or {}).items() if k.startswith("RISK.")}
     render_all(risk_only, include_nan=show_nan, height=500)
 
-with tabs[7]:
+if _selected_idx == 7:
     st.subheader("🌐 Context (VWAP, RVOL, Beta, Alpha, Stat)")
     ctx_only = {}
     for k, v in (pivot_sr or {}).items():
@@ -3126,12 +4042,12 @@ with tabs[7]:
     ctx_only["CTX.Last_Price"] = last
     render_all(ctx_only, include_nan=show_nan, height=500)
 
-with tabs[8]:
+if _selected_idx == 8:
     st.subheader("📐 Pivot Points & Support/Resistance")
     pivot_only = {k: v for k, v in (pivot_sr or {}).items() if k.startswith("PIVOT.") or k.startswith("SR.")}
     render_all(pivot_only, include_nan=show_nan, height=500)
 
-with tabs[9]:
+if _selected_idx == 9:
     st.subheader("📋 SEMUA Indikator (Gabungan termasuk NaN)")
     combined = {}
     for src_name, src_dict in [
@@ -3153,7 +4069,7 @@ with tabs[9]:
 
     render_all(combined, include_nan=show_nan, height=800)
 
-with tabs[10]:
+if _selected_idx == 10:
     st.subheader("🕵️ Bandarmology & Flow (Stockbit-style)")
     st.caption("Foreign Flow · Net Foreign · Foreign Strength · Frequency Analyzer · Bandar Proxy")
 
@@ -3338,7 +4254,7 @@ with tabs[10]:
 
     st.caption("💡 Data dari `uploaded_prices` (SQLite). Bandar per-broker butuh Stockbit Pro / API berbayar.")
 
-with tabs[11]:
+if _selected_idx == 11:
     st.subheader("📊 quant-ohlcv-feature — ALL 540+ indikator")
     st.caption("Auto-discover SEMUA indikator dari 6 folder (momentum/trend/volatility/volume/composite/price)")
 
@@ -3366,7 +4282,7 @@ with tabs[11]:
     else:
         st.info("💡 Klik tombol di atas untuk menjalankan semua 540+ indikator. Cache 10 menit — load berikutnya cepat.")
 
-with tabs[12]:
+if _selected_idx == 12:
     st.subheader("🕯️ Tulip-rs Candlestick Patterns")
     st.caption("60+ pattern dari tulip-rs (supplement pandas_ta cdl_pattern)")
     with st.spinner("Menjalankan tulip-rs CDL..."):
@@ -3382,7 +4298,7 @@ with tabs[12]:
         else:
             st.warning("Tulip-rs tidak mengembalikan pattern.")
 
-with tabs[13]:
+if _selected_idx == 13:
     st.subheader("📈 QuantStats — Risk & Performance Metrics")
     st.caption("Sharpe, Sortino, Calmar, VaR, CVaR, Info Ratio, Skew, Kurtosis, dll")
     with st.spinner("Menghitung quantstats..."):
@@ -3393,7 +4309,7 @@ with tabs[13]:
         qs_clean = {k: v for k, v in qstats.items() if not k.startswith("_")}
         render_all(qs_clean, include_nan=True, height=600)
 
-with tabs[14]:
+if _selected_idx == 14:
     st.subheader("📊 TA-Lib Direct (150+ fungsi)")
     st.caption("Enumerasi semua 150+ fungsi TA-Lib via abstract.Function — Overlap, Momentum, Volume, Volatility, Price, Cycle, Pattern Recognition (61 CDL)")
     with st.spinner("Menjalankan semua TA-Lib functions..."):
@@ -3411,7 +4327,7 @@ with tabs[14]:
                 for e in talib_data["_errors"]:
                     st.text(e)
 
-with tabs[15]:
+if _selected_idx == 15:
     st.subheader("📊 Finta (80+ indikator)")
     st.caption("Indikator dari finta library — SMA/EMA/WMA/HMA, MACD, RSI, IFT_RSI, BBANDS, ATR, ADX, STOCH, MFI, VWAP, PIVOT, dll")
     with st.spinner("Menjalankan semua Finta methods..."):
@@ -3429,7 +4345,7 @@ with tabs[15]:
                 for e in finta_data["_errors"]:
                     st.text(e)
 
-with tabs[16]:
+if _selected_idx == 16:
     st.subheader("📊 StockStats (40+ indikator)")
     st.caption("RSI 6/12/24, MACD, KDJ, ATR, Supertrend, MFI, PPO, CHOM, STOCH, Bollinger, AROON, PSL, ADX, NVI, OBV, PVT, dll")
     with st.spinner("Menjalankan StockStats..."):
@@ -3445,7 +4361,7 @@ with tabs[16]:
                 for e in ss_data["_errors"]:
                     st.text(e)
 
-with tabs[14]:
+if _selected_idx == 14:
     st.subheader("📊 TA-Lib Direct (150+ fungsi)")
     st.caption("Enumerasi semua 150+ fungsi TA-Lib via abstract.Function — Overlap, Momentum, Volume, Volatility, Price, Cycle, Pattern Recognition (61 CDL)")
     with st.spinner("Menjalankan semua TA-Lib functions..."):
@@ -3463,7 +4379,7 @@ with tabs[14]:
                 for e in talib_data["_errors"]:
                     st.text(e)
 
-with tabs[15]:
+if _selected_idx == 15:
     st.subheader("📊 Finta (80+ indikator)")
     st.caption("Indikator dari finta library — SMA/EMA/WMA/HMA, MACD, RSI, IFT_RSI, BBANDS, ATR, ADX, STOCH, MFI, VWAP, PIVOT, dll")
     with st.spinner("Menjalankan semua Finta methods..."):
@@ -3481,7 +4397,7 @@ with tabs[15]:
                 for e in finta_data["_errors"]:
                     st.text(e)
 
-with tabs[16]:
+if _selected_idx == 16:
     st.subheader("📊 StockStats (40+ indikator)")
     st.caption("RSI 6/12/24, MACD, KDJ, ATR, Supertrend, MFI, PPO, CHOM, STOCH, Bollinger, AROON, PSL, ADX, NVI, OBV, PVT, dll")
     with st.spinner("Menjalankan StockStats..."):
@@ -3497,7 +4413,7 @@ with tabs[16]:
                 for e in ss_data["_errors"]:
                     st.text(e)
 
-with tabs[17]:
+if _selected_idx == 17:
     st.subheader("🕵️ AI-Saham (IDX Pro)")
     st.caption("Bandar Detector · Indicator Snapshot · Risk Gate · Foreign Accumulation Screener · 12-panel View")
 
@@ -3562,7 +4478,7 @@ with tabs[17]:
                     st.text(e)
 
 
-with tabs[18]:
+if _selected_idx == 18:
     st.subheader("💰 Financial Ratios (136+) + Scoring Models")
     st.caption("Profitability · Liquidity · Leverage · Valuation · Growth · Graham Number · Altman Z · Piotroski F")
     with st.spinner("Menghitung rasio keuangan + scoring models..."):
@@ -3579,7 +4495,7 @@ with tabs[18]:
                     st.text(e)
 
 
-with tabs[19]:
+if _selected_idx == 19:
     st.subheader("💸 Valuation Extended — 7 Metode")
     st.caption("DCF · Gordon · Reverse DCF · ROIC vs WACC · PEG · EV/EBITDA · EPV")
     with st.spinner("Menghitung 7 metode valuasi..."):
@@ -3605,7 +4521,7 @@ with tabs[19]:
                     st.text(e)
 
 
-with tabs[20]:
+if _selected_idx == 20:
     st.subheader("📈 Chart Patterns Detection")
     st.caption("Head & Shoulders · Double Top/Bottom · Triangle · Flag · Cup & Handle · Wedge (via scipy.signal)")
     with st.spinner("Mendeteksi chart patterns..."):
@@ -3613,7 +4529,7 @@ with tabs[20]:
     if "_error" in cp: st.error(cp["_error"])
     else: render_all(cp, include_nan=True, height=400)
 
-with tabs[21]:
+if _selected_idx == 21:
     st.subheader("🔊 Volume Profile")
     st.caption("POC (Point of Control) · VAH · VAL · HVN — level harga dengan volume tertinggi")
     with st.spinner("Menghitung volume profile..."):
@@ -3621,7 +4537,7 @@ with tabs[21]:
     if "_error" in vp: st.error(vp["_error"])
     else: render_all(vp, include_nan=True, height=400)
 
-with tabs[22]:
+if _selected_idx == 22:
     st.subheader("🌐 Relative Strength vs IHSG")
     st.caption("Alpha vs IHSG 1W/1M/3M/6M/1Y · RS rating proxy")
     with st.spinner("Menghitung relative strength..."):
@@ -3629,7 +4545,7 @@ with tabs[22]:
     if "_error" in rs: st.error(rs["_error"])
     else: render_all(rs, include_nan=True, height=500)
 
-with tabs[23]:
+if _selected_idx == 23:
     st.subheader("📊 Market Breadth")
     st.caption("Advance/Decline · % saham di atas MA20 & MA50 (dari DB ~900 ticker)")
     with st.spinner("Menghitung market breadth (30-60 detik)..."):
@@ -3637,7 +4553,7 @@ with tabs[23]:
     if "_error" in mb: st.error(mb["_error"])
     else: render_all(mb, include_nan=True, height=300)
 
-with tabs[24]:
+if _selected_idx == 24:
     st.subheader("🕵️ Insider & Ownership")
     st.caption("Insider transactions · Institutional holders · Major holders")
     with st.spinner("Mengambil insider & ownership..."):
@@ -3645,7 +4561,7 @@ with tabs[24]:
     if "_error" in ins: st.info(ins["_error"])
     else: render_all(ins, include_nan=True, height=500)
 
-with tabs[25]:
+if _selected_idx == 25:
     st.subheader("📅 Calendar & Corporate Actions")
     st.caption("Earnings calendar · Dividend history · Splits")
     with st.spinner("Mengambil calendar..."):
@@ -3655,7 +4571,7 @@ with tabs[25]:
 
 
 
-with tabs[26]:
+if _selected_idx == 26:
     st.subheader("📊 Analyst & Estimates")
     st.caption("Price targets · Recommendations · Earnings & revenue estimates")
     with st.spinner("Mengambil analyst data..."):
@@ -3671,7 +4587,7 @@ with tabs[26]:
             with st.expander("⚠️ Error detail"):
                 for e in ae["_errors"]: st.text(e)
 
-with tabs[27]:
+if _selected_idx == 27:
     st.subheader("📄 Financial Statements")
     st.caption("Income Statement · Balance Sheet · Cash Flow — 4 tahun terakhir")
     with st.spinner("Mengambil financial statements..."):
@@ -3693,7 +4609,7 @@ with tabs[27]:
         with st.expander("⚠️ Error detail"):
             for e in fs["_errors"]: st.text(e)
 
-with tabs[28]:
+if _selected_idx == 28:
     st.subheader("📅 Seasonality Analysis")
     st.caption("Rata-rata return per bulan (5 tahun) · Win rate per bulan")
     with st.spinner("Menghitung seasonality..."):
@@ -3701,7 +4617,7 @@ with tabs[28]:
     if "_error" in seas: st.error(seas["_error"])
     else: render_all(seas, include_nan=True, height=500)
 
-with tabs[29]:
+if _selected_idx == 29:
     st.subheader("🔗 Correlation Matrix")
     st.caption("Korelasi dengan IHSG, Gold, Oil, USD/IDR (6 bulan returns)")
     with st.spinner("Menghitung korelasi..."):
@@ -3714,7 +4630,7 @@ with tabs[29]:
             st.markdown("### 📊 Matrix")
             st.code(corr_data["Correlation_Matrix_Text"], language="text")
 
-with tabs[30]:
+if _selected_idx == 30:
     st.subheader("📐 Fibonacci Retracement")
     st.caption("Auto-detect swing high/low · Retracement levels 23.6%–161.8%")
     with st.spinner("Menghitung Fibonacci levels..."):
@@ -3722,7 +4638,7 @@ with tabs[30]:
     if "_error" in fib: st.error(fib["_error"])
     else: render_all(fib, include_nan=True, height=500)
 
-with tabs[31]:
+if _selected_idx == 31:
     st.subheader("📏 Support/Resistance Clusters")
     st.caption("Level dengan multiple touches · 1.5% tolerance · 2% prominence")
     with st.spinner("Menghitung S/R clusters..."):
@@ -3732,7 +4648,7 @@ with tabs[31]:
 
 
 
-with tabs[32]:
+if _selected_idx == 32:
     st.subheader("📊 Multi-Timeframe Analysis")
     st.caption("Daily · Weekly · Monthly — RSI, MACD, SMA, ADX, Trend per timeframe")
     with st.spinner("Menghitung multi-timeframe..."):
@@ -3740,7 +4656,7 @@ with tabs[32]:
     if "_error" in mtf: st.error(mtf["_error"])
     else: render_all(mtf, include_nan=True, height=500)
 
-with tabs[33]:
+if _selected_idx == 33:
     st.subheader("👥 Peer Comparison")
     st.caption("Compare dengan peer di sektor yang sama — PER, PBV, ROE, Div Yield, Market Cap")
     with st.spinner("Mengambil data peer (bisa 10-20 detik)..."):
@@ -3757,7 +4673,7 @@ with tabs[33]:
         peer_clean = {k: v for k, v in peer.items() if not k.startswith("_") and k != "Peer_Table" and not isinstance(v, list)}
         render_all(peer_clean, include_nan=True, height=200)
 
-with tabs[34]:
+if _selected_idx == 34:
     st.subheader("🌊 Market Regime (IHSG)")
     st.caption("Bull / Bear / Sideways berdasarkan IHSG vs SMA50/200 + volatility")
     with st.spinner("Menghitung market regime..."):
@@ -3772,7 +4688,7 @@ with tabs[34]:
         st.progress(reg.get("Regime_Score", 0) / 100)
         render_all(reg, include_nan=True, height=400)
 
-with tabs[35]:
+if _selected_idx == 35:
     st.subheader("💰 Dividend Extended Analysis")
     st.caption("History · Growth CAGR · Sustainability · Payout Ratio · Consecutive years")
     with st.spinner("Menganalisis dividen..."):
@@ -3780,7 +4696,7 @@ with tabs[35]:
     if "_error" in div: st.info(div["_error"])
     else: render_all(div, include_nan=True, height=500)
 
-with tabs[36]:
+if _selected_idx == 36:
     st.subheader("⚖️ Relative Valuation vs Sector")
     st.caption("PER / PBV / PS dibanding median sektor IDX")
     with st.spinner("Menghitung relative valuation..."):
@@ -3796,7 +4712,7 @@ with tabs[36]:
             st.progress(min(1.0, cs / 100))
         render_all(rel, include_nan=True, height=500)
 
-with tabs[37]:
+if _selected_idx == 37:
     st.subheader("📈 Trend Alignment (Multi-MA)")
     st.caption("7-signal alignment check · SMA5/20/50/200 · Slope · MACD alignment")
     with st.spinner("Menghitung trend alignment..."):
@@ -3809,6 +4725,185 @@ with tabs[37]:
             st.progress(min(1.0, align / 100))
         render_all(trend, include_nan=True, height=400)
 
+
+
+if _selected_idx == 38:
+    st.subheader("🎯 Trade Setup — Entry / Stop Loss / Take Profit")
+    st.caption("ATR-based · S/R levels · Position sizing · R:R ratio · long/short plan")
+    with st.spinner("Menghitung trade setup..."):
+        ts = compute_trade_setup(tk_jk)
+    if "_error" in ts:
+        st.error(ts["_error"])
+    else:
+        setup = ts.get("Setup_Type", "")
+        if "LONG" in setup:
+            st.success(setup)
+        elif "SHORT" in setup or "AVOID" in setup:
+            st.error(setup)
+        else:
+            st.info(setup)
+        render_all(ts, include_nan=True, height=600)
+
+if _selected_idx == 39:
+    st.subheader("📊 Backtest Quick — MA Crossover")
+    st.caption("Win rate · CAGR · Sharpe · Max DD · buy & hold comparison")
+    col1, col2 = st.columns(2)
+    with col1:
+        fast_ma = st.number_input("Fast MA:", min_value=5, max_value=50, value=20, key="bt_fast")
+    with col2:
+        slow_ma = st.number_input("Slow MA:", min_value=20, max_value=200, value=50, key="bt_slow")
+    with st.spinner("Menjalankan backtest..."):
+        bt = compute_backtest_quick(tk_jk, fast_ma, slow_ma)
+    if "_error" in bt:
+        st.error(bt["_error"])
+    else:
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("📈 Total Return", f"{bt.get('Total_Return_%', 0):+.2f}%")
+        c2.metric("📊 Buy & Hold", f"{bt.get('Buy_Hold_Return_%', 0):+.2f}%")
+        c3.metric("⚡ Alpha", f"{bt.get('Alpha_vs_Buy_Hold_%', 0):+.2f}%")
+        c4.metric("🎯 Win Rate", f"{bt.get('Win_Rate_%', 0)}%")
+        render_all(bt, include_nan=True, height=500)
+
+if _selected_idx == 40:
+    st.subheader("📊 Sector Rotation")
+    st.caption("Bandingkan performa saham vs sektor proxy IDX (1W/1M/3M/6M/1Y)")
+    with st.spinner("Menghitung sector rotation..."):
+        sr = compute_sector_rotation(tk_jk)
+    if "_error" in sr:
+        st.error(sr["_error"])
+    else:
+        status = sr.get("Rotation_Status", "")
+        if "LEADER" in status:
+            st.success(status)
+        elif "LAGGARD" in status:
+            st.error(status)
+        else:
+            st.info(status)
+        render_all(sr, include_nan=True, height=500)
+
+
+if _selected_idx == 41:
+    st.subheader("📉 Divergence Detection — RSI / MACD / OBV")
+    st.caption("Bullish & bearish divergences (price vs indicator) = potential reversal signals")
+    with st.spinner("Mendeteksi divergence..."):
+        div = compute_divergence(tk_jk)
+    if "_error" in div: st.error(div["_error"])
+    else:
+        st.info(div.get("Summary_Verdict", "—"))
+        render_all(div, include_nan=True, height=500)
+
+if _selected_idx == 42:
+    st.subheader("🌊 Wyckoff Phase Analysis")
+    st.caption("Accumulation · Markup · Distribution · Markdown — price vs volume vs RSI")
+    with st.spinner("Menganalisis Wyckoff phase..."):
+        wyc = compute_wyckoff_phase(tk_jk)
+    if "_error" in wyc: st.error(wyc["_error"])
+    else:
+        st.info(wyc.get("Wyckoff_Phase", "—"))
+        render_all(wyc, include_nan=True, height=400)
+
+if _selected_idx == 43:
+    st.subheader("💎 Smart Money Concepts (SMC)")
+    st.caption("Order Blocks · Fair Value Gaps (FVG) · Liquidity zones")
+    with st.spinner("Mendeteksi SMC patterns..."):
+        smc = compute_smc(tk_jk)
+    if "_error" in smc: st.error(smc["_error"])
+    else:
+        render_all(smc, include_nan=True, height=400)
+
+
+if _selected_idx == 44:
+    st.subheader("📊 Advanced Risk Metrics")
+    st.caption("Treynor · Jensen Alpha · Ulcer · Pain · Martin · K-Ratio · Capture Ratios · Downside Dev")
+    with st.spinner("Menghitung advanced risk..."):
+        ar = compute_advanced_risk(tk_jk)
+    if "_error" in ar: st.error(ar["_error"])
+    else:
+        if ar.get("Capture_Verdict"): st.info(ar["Capture_Verdict"])
+        render_all(ar, include_nan=True, height=500)
+
+if _selected_idx == 45:
+    st.subheader("🎲 Monte Carlo Simulation")
+    st.caption("1000 simulasi harga — percentile bands, VaR, probability of profit")
+    col1, col2 = st.columns(2)
+    with col1:
+        n_sims = st.number_input("Simulations:", min_value=100, max_value=5000, value=1000, step=100, key="mc_sims")
+    with col2:
+        horizon = st.number_input("Horizon (days):", min_value=5, max_value=120, value=30, key="mc_hz")
+    with st.spinner("Menjalankan simulasi Monte Carlo..."):
+        mc = compute_monte_carlo(tk_jk, n_sims, horizon)
+    if "_error" in mc: st.error(mc["_error"])
+    else:
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Expected", f"Rp {mc.get('Expected_Price', 0):,.0f}")
+        c2.metric("VaR 95%", f"{mc.get('VaR_95_%', 0):+.1f}%")
+        c3.metric("Prob Profit", f"{mc.get('Prob_Profit_%', 0)}%")
+        c4.metric("P5 — P95", f"{mc.get('P5_Price', 0):,.0f} — {mc.get('P95_Price', 0):,.0f}")
+        render_all(mc, include_nan=True, height=400)
+
+if _selected_idx == 46:
+    st.subheader("🎯 Kelly Criterion — Optimal Position Sizing")
+    st.caption("Kelly % · Half-Kelly · Quarter-Kelly · Expected growth rate")
+    with st.spinner("Menghitung Kelly Criterion..."):
+        kc = compute_kelly_criterion(tk_jk)
+    if "_error" in kc: st.error(kc["_error"])
+    else:
+        rec = kc.get("Recommendation", "")
+        if "NEGATIVE" in rec: st.error(rec)
+        elif "Good" in rec: st.success(rec)
+        else: st.info(rec)
+        render_all(kc, include_nan=True, height=400)
+
+if _selected_idx == 47:
+    st.subheader("📈 Volatility Cone + Term Structure")
+    st.caption("Volatility per horizon (5d–90d) vs historical percentile")
+    with st.spinner("Menghitung volatility cone..."):
+        vc = compute_volatility_cone(tk_jk)
+    if "_error" in vc: st.error(vc["_error"])
+    else: render_all(vc, include_nan=True, height=600)
+
+if _selected_idx == 48:
+    st.subheader("📉 Autocorrelation + Variance Ratio Test")
+    st.caption("Random walk test · Hurst Exponent · mean reversion vs trending")
+    with st.spinner("Menghitung autocorr & VR test..."):
+        ac = compute_autocorr_variance(tk_jk)
+    if "_error" in ac: st.error(ac["_error"])
+    else:
+        if ac.get("VR_5_Verdict"): st.info(ac["VR_5_Verdict"])
+        if ac.get("Hurst_Verdict"): st.success(ac["Hurst_Verdict"])
+        render_all(ac, include_nan=True, height=500)
+
+if _selected_idx == 49:
+    st.subheader("🧱 Renko Chart + Point & Figure")
+    st.caption("Brick-based trend · consecutive bricks · P&F columns")
+    with st.spinner("Menghitung Renko + P&F..."):
+        rp = compute_renko_pnf(tk_jk)
+    if "_error" in rp: st.error(rp["_error"])
+    else:
+        if rp.get("Renko_Trend"): st.info(rp["Renko_Trend"])
+        if rp.get("P&F_Last_Dir"): st.info(f"P&F: {rp['P&F_Last_Dir']}")
+        render_all(rp, include_nan=True, height=400)
+
+if _selected_idx == 50:
+    st.subheader("⚡ Efficiency Ratio + Linear Regression")
+    st.caption("Kaufman ER (trend quality) · LinReg slope & R² · 10-day forecast")
+    with st.spinner("Menghitung efficiency ratio + linreg..."):
+        ef = compute_efficiency_linreg(tk_jk)
+    if "_error" in ef: st.error(ef["_error"])
+    else:
+        if ef.get("LinReg_Interpretation"): st.info(ef["LinReg_Interpretation"])
+        render_all(ef, include_nan=True, height=400)
+
+if _selected_idx == 51:
+    st.subheader("📐 Fibonacci Extensions")
+    st.caption("Target prices from 127.2% · 161.8% · 261.8% extensions")
+    with st.spinner("Menghitung Fibonacci extensions..."):
+        fe = compute_fib_extensions(tk_jk)
+    if "_error" in fe: st.error(fe["_error"])
+    else:
+        if fe.get("Primary_Target"):
+            st.success(f"🎯 Primary Target: Rp {fe['Primary_Target']:,.0f} · Secondary: Rp {fe.get('Secondary_Target', 0):,.0f}")
+        render_all(fe, include_nan=True, height=500)
 
 # Export ALL (including NaN)
 all_data = {}
