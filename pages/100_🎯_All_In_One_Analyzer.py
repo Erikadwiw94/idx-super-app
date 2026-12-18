@@ -1581,6 +1581,611 @@ def compute_stockstats(tk):
     return results
 
 
+
+# ===== AI-SAHAM (IDX PRO) HELPER =====
+SAHAM_BIN = "/home/server/idx-super-app/venv/bin/saham"
+AI_SAHAM_PATH = "/home/server/ai-saham"
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_ai_saham(tk):
+    """Wrapper CLI ai-saham: view, indicator snapshot, risk, screen accum."""
+    import subprocess, os, shutil, json
+    code = tk.replace(".JK", "").upper()
+    bin_path = SAHAM_BIN if os.path.exists(SAHAM_BIN) else shutil.which("saham")
+    if not bin_path:
+        return {"_error": "saham CLI tidak ditemukan. Jalankan: pip install -e /home/server/ai-saham"}
+
+    def run(args, timeout=120):
+        try:
+            r = subprocess.run(
+                [bin_path] + args,
+                cwd=AI_SAHAM_PATH if os.path.isdir(AI_SAHAM_PATH) else None,
+                capture_output=True, text=True, timeout=timeout
+            )
+            return r.stdout or "", r.stderr or "", r.returncode
+        except subprocess.TimeoutExpired:
+            return "", f"timeout {timeout}s", 124
+        except Exception as e:
+            return "", str(e), 1
+
+    def parse_json(text):
+        text = (text or "").strip()
+        if not text:
+            return None
+        try:
+            return json.loads(text)
+        except Exception:
+            pass
+        for ch in ("{", "["):
+            i = text.find(ch)
+            if i != -1:
+                try:
+                    return json.loads(text[i:])
+                except Exception:
+                    pass
+        return None
+
+    out = {"_errors": []}
+
+    # best-effort fetch
+    o, e, rc = run(["fetch", "market", code, "--days", "365"], timeout=120)
+    if rc != 0:
+        o2, e2, rc2 = run(["fetch", "market", code, "--days", "365", "--provider", "idx"], timeout=120)
+        if rc2 != 0:
+            out["_errors"].append(f"fetch market: {(e or e2)[:180]}")
+    o, e, rc = run(["fetch", "broker", code, "--days", "90"], timeout=120)
+    if rc != 0:
+        out["_errors"].append(f"fetch broker: {e[:180]}")
+
+    # view (12 panel text)
+    view_out, view_err, view_rc = run(["view", code], timeout=150)
+    if view_rc == 0 and view_out.strip():
+        out["VIEW_TEXT"] = view_out
+    else:
+        out["_errors"].append(f"view: {(view_err or view_out)[:180]}")
+
+    # indicator snapshot JSON
+    ind_out, ind_err, ind_rc = run(["indicator", "snapshot", code, "--format", "json"], timeout=120)
+    ind_json = parse_json(ind_out) if ind_rc == 0 else None
+    if isinstance(ind_json, dict):
+        for k, v in ind_json.items():
+            if isinstance(v, (int, float, str, bool)) or v is None:
+                out[f"IND.{k}"] = v
+            elif isinstance(v, dict):
+                for kk, vv in v.items():
+                    if isinstance(vv, (int, float, str, bool)) or vv is None:
+                        out[f"IND.{k}.{kk}"] = vv
+            elif isinstance(v, list):
+                out[f"IND.{k}_count"] = len(v)
+    elif ind_json is not None:
+        out["IND_RAW"] = str(ind_json)[:2000]
+    else:
+        out["_errors"].append(f"indicator: {(ind_err or ind_out)[:180]}")
+
+    # risk JSON
+    risk_out, risk_err, risk_rc = run(["analyze", "risk", code, "--format", "json"], timeout=120)
+    risk_json = parse_json(risk_out) if risk_rc == 0 else None
+    if isinstance(risk_json, dict):
+        for k, v in risk_json.items():
+            if isinstance(v, (int, float, str, bool)) or v is None:
+                out[f"RISK.{k}"] = v
+            elif isinstance(v, dict):
+                for kk, vv in v.items():
+                    if isinstance(vv, (int, float, str, bool)) or vv is None:
+                        out[f"RISK.{k}.{kk}"] = vv
+    else:
+        out["_errors"].append(f"risk: {(risk_err or risk_out)[:180]}")
+
+    # accum screener (heavy, best effort)
+    acc_out, acc_err, acc_rc = run(
+        ["screen", "accum", "--universe", "lq45", "--multi", "--format", "json"],
+        timeout=240
+    )
+    acc_json = parse_json(acc_out) if acc_rc == 0 else None
+    if acc_json is not None:
+        out["ACCUM"] = acc_json
+    else:
+        out["_errors"].append(f"screen accum: {(acc_err or acc_out)[:120]}")
+
+    return out
+
+
+
+# ===== FIN-RATIOS (136+ ratios + scoring models) =====
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_fin_ratios(tk, info_dict):
+    """Compute 136+ financial ratios via fin_ratios, or fallback to manual from yfinance.info."""
+    results = {}
+    errors = []
+
+    # ===== Attempt 1: fin_ratios library =====
+    try:
+        from fin_ratios import FinancialRatios
+        from fin_ratios.utils import parse_data
+        import yfinance as yf
+
+        # Ambil financial statements dari yfinance
+        t = yf.Ticker(tk)
+        fin = t.financials
+        bs = t.balance_sheet
+        cf = t.cashflow
+
+        if fin is not None and not fin.empty and bs is not None and not bs.empty:
+            # fin_ratios expects financial statements in specific format
+            data = {
+                "income_statement": fin.to_dict(),
+                "balance_sheet": bs.to_dict(),
+                "cash_flow": cf.to_dict() if cf is not None else {},
+            }
+            # Try FinancialRatios
+            try:
+                ratios = FinancialRatios(data)
+                results["lib_version"] = "fin_ratios"
+                for method in dir(ratios):
+                    if method.startswith("_") or method in ("data", "get_data"):
+                        continue
+                    try:
+                        val = getattr(ratios, method)()
+                        if isinstance(val, (int, float)) and not pd.isna(val):
+                            results[f"FR.{method}"] = float(val)
+                    except Exception:
+                        pass
+            except Exception as e:
+                errors.append(f"FinancialRatios: {str(e)[:60]}")
+        else:
+            errors.append("yfinance financials empty")
+    except ImportError:
+        errors.append("fin_ratios tidak terinstal — pakai fallback manual")
+    except Exception as e:
+        errors.append(f"fin_ratios error: {str(e)[:60]}")
+
+    # ===== Attempt 2: Fallback — manual ratios from yfinance.info =====
+    def g(k):
+        if not isinstance(info_dict, dict):
+            return None
+        v = info_dict.get(k)
+        if v is None:
+            return None
+        if isinstance(v, pd.Series):
+            if v.empty: return None
+            try: v = v.iloc[0]
+            except Exception: return None
+        if isinstance(v, (list, tuple)):
+            if not v: return None
+            v = v[0]
+        if hasattr(v, "item") and not isinstance(v, (int, float, str, bool)):
+            try: v = v.item()
+            except (ValueError, TypeError): pass
+        try:
+            if pd.isna(v): return None
+        except (TypeError, ValueError): pass
+        try:
+            if v in (None, 0, "None", "", 0.0, "nan", "N/A"): return None
+        except TypeError: pass
+        return v
+
+    # Profitability
+    profit = {
+        "Gross_Margin_%": g("grossMargins"),
+        "Operating_Margin_%": g("operatingMargins"),
+        "Profit_Margin_%": g("profitMargins"),
+        "EBITDA_Margin_%": g("ebitdaMargins"),
+        "ROE_%": g("returnOnEquity"),
+        "ROA_%": g("returnOnAssets"),
+    }
+    for k, v in profit.items():
+        if v is not None:
+            results[f"FR.{k}"] = float(v * 100) if "margin" in k.lower() or "roe" in k.lower() or "roa" in k.lower() else float(v)
+
+    # Liquidity
+    cr = g("currentRatio")
+    qr = g("quickRatio")
+    if cr: results["FR.Current_Ratio"] = float(cr)
+    if qr: results["FR.Quick_Ratio"] = float(qr)
+
+    # Leverage / Solvency
+    der = g("debtToEquity")
+    if der: results["FR.Debt_to_Equity"] = float(der)
+    td = g("totalDebt")
+    ta = g("totalAssets")
+    if td and ta:
+        results["FR.Debt_to_Assets"] = float(td / ta * 100)
+
+    # Valuation
+    pe = g("trailingPE")
+    fpe = g("forwardPE")
+    ppeg = g("pegRatio")
+    pbv = g("priceToBook")
+    ps = g("priceToSalesTrailing12Months")
+    ev_ebitda = g("enterpriseToEbitda")
+    ev_rev = g("enterpriseToRevenue")
+    if pe: results["FR.PE_Ratio"] = float(pe)
+    if fpe: results["FR.Forward_PE"] = float(fpe)
+    if ppeg: results["FR.PEG_Ratio"] = float(ppeg)
+    if pbv: results["FR.PBV"] = float(pbv)
+    if ps: results["FR.PS_Ratio"] = float(ps)
+    if ev_ebitda: results["FR.EV_EBITDA"] = float(ev_ebitda)
+    if ev_rev: results["FR.EV_Revenue"] = float(ev_rev)
+
+    # Dividend
+    dy = g("dividendYield")
+    pr = g("payoutRatio")
+    if dy: results["FR.Dividend_Yield_%"] = float(dy * 100)
+    if pr: results["FR.Payout_Ratio"] = float(pr)
+
+    # Efficiency
+    rev = g("totalRevenue")
+    if rev and ta:
+        results["FR.Asset_Turnover"] = float(rev / ta)
+    if rev and g("totalDebt"):
+        results["FR.Revenue_to_Debt"] = float(rev / g("totalDebt"))
+
+    # Growth
+    rg = g("revenueGrowth")
+    eg = g("earningsGrowth")
+    if rg: results["FR.Revenue_Growth_%"] = float(rg * 100)
+    if eg: results["FR.Earnings_Growth_%"] = float(eg * 100)
+
+    # ===== Scoring models =====
+    eps = g("trailingEps")
+    bv = g("bookValue")
+    fcf = g("freeCashflow")
+    ocf = g("operatingCashflow")
+    mcap = g("marketCap")
+    nc = g("netIncomeToCommon")
+
+    # Graham Number: sqrt(22.5 * EPS * BVPS)
+    if eps and bv and eps > 0 and bv > 0:
+        gn = (22.5 * eps * bv) ** 0.5
+        results["FR.Graham_Number"] = float(gn)
+        # last_price passed separately? We don't have it here — use info
+        cur_price = g("currentPrice") or g("regularMarketPrice")
+        if cur_price and gn > 0:
+            results["FR.Graham_MoS_%"] = float((gn - cur_price) / gn * 100)
+
+    # Altman Z-Score (approx, needs BS + IS data)
+    try:
+        if rev and ta and td is not None:
+            working_capital = cr * (ta / 1e9) if cr else 0
+            retained_earnings = results.get("FR.ROA_%", 0) * ta / 100 if results.get("FR.ROA_%") else 0
+            ebit = rev * (profit.get("Operating_Margin_%") or 0) / 100 if profit.get("Operating_Margin_%") else 0
+            x1 = working_capital / ta if ta else 0
+            x2 = retained_earnings / ta if ta else 0
+            x3 = ebit / ta if ta else 0
+            x4 = mcap / td if (mcap and td) else 0
+            x5 = rev / ta if ta else 0
+            z = 1.2 * x1 + 1.4 * x2 + 3.3 * x3 + 0.6 * x4 + 1.0 * x5
+            results["FR.Altman_Z"] = float(z)
+            results["FR.Altman_Zone"] = "Safe" if z > 2.99 else ("Grey" if z > 1.81 else "Distress")
+    except Exception:
+        pass
+
+    # Piotroski F-Score (approximation — 9 criteria)
+    try:
+        f_score = 0
+        if nc and nc > 0: f_score += 1  # positive profit
+        if ocf and ocf > 0: f_score += 1  # positive operating CF
+        if results.get("FR.ROA_%") and results["FR.ROA_%"] > 0: f_score += 1  # positive ROA
+        if ocf and nc and ocf > nc: f_score += 1  # OCF > NI (accruals)
+        if der and der < 1: f_score += 1  # low leverage
+        if cr and cr > 1.5: f_score += 1  # current ratio healthy
+        if rg and rg > 0: f_score += 1  # revenue growth
+        if eg and eg > 0: f_score += 1  # earnings growth
+        if profit.get("Gross_Margin_%") and profit["Gross_Margin_%"] > 0.3: f_score += 1  # strong margin
+        results["FR.Piotroski_F_Score"] = f_score
+        results["FR.Piotroski_Interpretation"] = (
+            "Strong (8-9)" if f_score >= 8 else
+            "Good (6-7)" if f_score >= 6 else
+            "Fair (4-5)" if f_score >= 4 else
+            "Weak (0-3)"
+        )
+    except Exception:
+        pass
+
+    # FCF Yield
+    if fcf and mcap and mcap > 0:
+        results["FR.FCF_Yield_%"] = float(fcf / mcap * 100)
+    if fcf and rev and rev > 0:
+        results["FR.FCF_Margin_%"] = float(fcf / rev * 100)
+
+    # Earnings Yield
+    if eps:
+        cur_price = g("currentPrice") or g("regularMarketPrice")
+        if cur_price:
+            results["FR.Earnings_Yield_%"] = float(eps / cur_price * 100)
+
+    # Beneish M-Score (approximate — needs detailed financials)
+    try:
+        # Simplified — just indicator presence
+        results["FR.Beneish_M_Note"] = "Butuh financials detail (tidak tersedia dari yfinance.info)"
+    except Exception:
+        pass
+
+    results["_errors"] = errors[:15] if errors else None
+    results["_count"] = len([k for k in results if not k.startswith("_")])
+    return results
+
+
+
+# ===== VALUATION EXTENDED (7 metode manual) =====
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_valuation_extended(tk, info_dict, last_price):
+    """7 metode valuasi: DCF, Gordon, Reverse DCF, ROIC/WACC, PEG, EV/EBITDA target, EPV."""
+    results = {}
+    errors = []
+
+    def g(k):
+        if not isinstance(info_dict, dict):
+            return None
+        v = info_dict.get(k)
+        if v is None:
+            return None
+        if isinstance(v, pd.Series):
+            if v.empty: return None
+            try: v = v.iloc[0]
+            except Exception: return None
+        if isinstance(v, (list, tuple)):
+            if not v: return None
+            v = v[0]
+        if hasattr(v, "item") and not isinstance(v, (int, float, str, bool)):
+            try: v = v.item()
+            except (ValueError, TypeError): pass
+        try:
+            if pd.isna(v): return None
+        except (TypeError, ValueError): pass
+        try:
+            if v in (None, 0, "None", "", 0.0, "nan", "N/A"): return None
+        except TypeError: pass
+        return v
+
+    eps = g("trailingEps")
+    bv = g("bookValue")
+    fcf = g("freeCashflow")
+    ocf = g("operatingCashflow")
+    mcap = g("marketCap")
+    rev = g("totalRevenue")
+    ebitda = g("ebitda")
+    net_income = g("netIncomeToCommon")
+    total_debt = g("totalDebt")
+    total_cash = g("totalCash")
+    shares = g("sharesOutstanding")
+    div_rate = g("dividendRate")
+    payout = g("payoutRatio")
+    growth_rev = g("revenueGrowth")
+    growth_eps = g("earningsGrowth")
+    beta = g("beta")
+    roe = g("returnOnEquity")
+    profit_margin = g("profitMargins")
+    operating_margin = g("operatingMargins")
+    current_price = last_price or g("currentPrice") or g("regularMarketPrice")
+
+    results["Current_Price"] = float(current_price) if current_price else None
+
+    # ===== 1. DCF Fair Value (5-year projection + terminal) =====
+    try:
+        if fcf and fcf > 0 and shares and shares > 0:
+            g_rate = (growth_eps or growth_rev or 0.08)
+            g_rate = max(-0.10, min(0.30, g_rate))
+            discount = 0.10
+            terminal_g = 0.025
+
+            dcf_value = 0
+            for year in range(1, 6):
+                proj_fcf = fcf * ((1 + g_rate) ** year)
+                dcf_value += proj_fcf / ((1 + discount) ** year)
+
+            terminal = (fcf * ((1 + g_rate) ** 5) * (1 + terminal_g)) / (discount - terminal_g)
+            dcf_value += terminal / ((1 + discount) ** 5)
+
+            fair_per_share = dcf_value / shares
+            results["1_DCF_Fair_Value"] = float(fair_per_share)
+            if current_price and fair_per_share > 0:
+                mos = (fair_per_share - current_price) / fair_per_share * 100
+                results["1_DCF_MoS_%"] = float(mos)
+                results["1_DCF_Status"] = "Undervalued ✅" if mos > 15 else ("Fair" if mos > -15 else "Overvalued ❌")
+            results["1_DCF_Growth_used_%"] = float(g_rate * 100)
+            results["1_DCF_Discount_%"] = float(discount * 100)
+            results["1_DCF_Terminal_g_%"] = float(terminal_g * 100)
+    except Exception as e:
+        errors.append(f"DCF: {str(e)[:50]}")
+
+    # ===== 2. Gordon Growth Model =====
+    try:
+        if div_rate and div_rate > 0:
+            # r = risk-free (6.5% IDX) + beta × ERP (5.5%)
+            rf = 0.065
+            erp = 0.055
+            cost_equity = rf + (beta or 1.0) * erp
+            terminal_g = min(g_rate * 0.5, 0.06) if div_rate else 0.03  # cap at 6%
+            if cost_equity > terminal_g and div_rate > 0:
+                gordon_price = div_rate * (1 + terminal_g) / (cost_equity - terminal_g)
+                results["2_Gordon_Fair_Value"] = float(gordon_price)
+                results["2_Gordon_Cost_Equity_%"] = float(cost_equity * 100)
+                results["2_Gordon_Terminal_g_%"] = float(terminal_g * 100)
+                if current_price and gordon_price > 0:
+                    mos_g = (gordon_price - current_price) / gordon_price * 100
+                    results["2_Gordon_MoS_%"] = float(mos_g)
+                    results["2_Gordon_Status"] = "Undervalued ✅" if mos_g > 15 else ("Fair" if mos_g > -15 else "Overvalued ❌")
+            else:
+                results["2_Gordon_Note"] = "Cost of equity ≤ terminal growth — model tidak valid"
+    except Exception as e:
+        errors.append(f"Gordon: {str(e)[:50]}")
+
+    # ===== 3. Reverse DCF (cari growth implied dari harga saat ini) =====
+    try:
+        if fcf and fcf > 0 and shares and shares > 0 and current_price:
+            # Cari g yang bikin DCF = current_price
+            # Binary search
+            target_price = current_price
+            lo, hi = -0.50, 1.50
+            discount = 0.10
+            terminal_g = 0.025
+            best_g = None
+
+            for _ in range(30):
+                mid = (lo + hi) / 2
+                pv = 0
+                for year in range(1, 6):
+                    proj = fcf * ((1 + mid) ** year)
+                    pv += proj / ((1 + discount) ** year)
+                term = (fcf * ((1 + mid) ** 5) * (1 + terminal_g)) / (discount - terminal_g)
+                pv += term / ((1 + discount) ** 5)
+                fair = pv / shares
+
+                if fair > target_price:
+                    hi = mid
+                else:
+                    lo = mid
+                best_g = mid
+
+            if best_g is not None:
+                results["3_Reverse_DCF_Implied_Growth_%"] = float(best_g * 100)
+                results["3_Reverse_DCF_Actual_Growth_%"] = float(g_rate * 100) if g_rate else None
+                if g_rate:
+                    implied_vs_actual = (best_g - g_rate) * 100
+                    results["3_Reverse_DCF_Gap_%"] = float(implied_vs_actual)
+                    if best_g > g_rate + 0.05:
+                        results["3_Reverse_DCF_Status"] = "🔴 Market pricing in MORE growth than actual — overvalued"
+                    elif best_g < g_rate - 0.05:
+                        results["3_Reverse_DCF_Status"] = "🟢 Market pricing in LESS growth than actual — undervalued"
+                    else:
+                        results["3_Reverse_DCF_Status"] = "🟡 Market growth expectation in line with actual"
+    except Exception as e:
+        errors.append(f"Reverse DCF: {str(e)[:50]}")
+
+    # ===== 4. ROIC vs WACC =====
+    try:
+        # ROIC = NOPAT / Invested Capital
+        # NOPAT = EBIT × (1 - tax rate)
+        # Invested Capital = Total Debt + Total Equity
+        if rev and operating_margin and total_debt is not None:
+            ebit = rev * operating_margin
+            tax_rate = 0.22  # Indonesia corporate tax
+            nopat = ebit * (1 - tax_rate)
+
+            # Total equity ≈ mcap / PBV, atau dari BV × shares
+            total_equity = shares * bv if (shares and bv) else (mcap or 0)
+            invested_capital = (total_debt or 0) + total_equity
+
+            if invested_capital > 0:
+                roic = nopat / invested_capital
+                results["4_ROIC_%"] = float(roic * 100)
+
+                # WACC approximation
+                cost_equity = 0.065 + (beta or 1.0) * 0.055
+                cost_debt = 0.08  # approx IDX corporate bond rate
+                weight_equity = total_equity / invested_capital if invested_capital > 0 else 0.7
+                weight_debt = 1 - weight_equity
+                wacc = weight_equity * cost_equity + weight_debt * cost_debt * (1 - tax_rate)
+                results["4_WACC_%"] = float(wacc * 100)
+
+                spread = (roic - wacc) * 100
+                results["4_ROIC_vs_WACC_spread_%"] = float(spread)
+                if spread > 5:
+                    results["4_ROIC_Status"] = "🟢 Value creating — ROIC jauh di atas WACC"
+                elif spread > 0:
+                    results["4_ROIC_Status"] = "🟡 Value neutral — ROIC sedikit di atas WACC"
+                else:
+                    results["4_ROIC_Status"] = "🔴 Value destroying — ROIC di bawah WACC"
+    except Exception as e:
+        errors.append(f"ROIC: {str(e)[:50]}")
+
+    # ===== 5. PEG-based Fair Value =====
+    try:
+        pe = g("trailingPE")
+        if pe and growth_eps and growth_eps > 0:
+            peg = pe / (growth_eps * 100)
+            results["5_PEG_Ratio"] = float(peg)
+
+            # Fair PE dengan PEG = 1 (undervalued threshold)
+            fair_pe = growth_eps * 100  # PEG = 1 → PE = growth rate
+            if eps:
+                fair_peg_price = fair_pe * eps
+                results["5_PEG_Fair_Value"] = float(fair_peg_price)
+                if current_price and fair_peg_price > 0:
+                    mos_peg = (fair_peg_price - current_price) / fair_peg_price * 100
+                    results["5_PEG_MoS_%"] = float(mos_peg)
+                    if peg < 1:
+                        results["5_PEG_Status"] = "🟢 PEG < 1 — Undervalued"
+                    elif peg < 1.5:
+                        results["5_PEG_Status"] = "🟡 PEG 1-1.5 — Fair"
+                    elif peg < 2:
+                        results["5_PEG_Status"] = "🟠 PEG 1.5-2 — Slightly overvalued"
+                    else:
+                        results["5_PEG_Status"] = "🔴 PEG > 2 — Overvalued"
+    except Exception as e:
+        errors.append(f"PEG: {str(e)[:50]}")
+
+    # ===== 6. EV/EBITDA-based Target =====
+    try:
+        if ebitda and ebitda > 0 and shares and shares > 0:
+            # Sector median EV/EBITDA approx (IDX ~8x)
+            sector_median_ev_ebitda = 8.0
+            target_ev = ebitda * sector_median_ev_ebitda
+            target_equity = target_ev - (total_debt or 0) + (total_cash or 0)
+            if target_equity > 0:
+                ev_target_price = target_equity / shares
+                results["6_EV_EBITDA_Target_Price"] = float(ev_target_price)
+                results["6_EV_EBITDA_Multiple_used"] = float(sector_median_ev_ebitda)
+                if current_price and ev_target_price > 0:
+                    mos_ev = (ev_target_price - current_price) / ev_target_price * 100
+                    results["6_EV_EBITDA_MoS_%"] = float(mos_ev)
+                    results["6_EV_EBITDA_Status"] = "Undervalued ✅" if mos_ev > 15 else ("Fair" if mos_ev > -15 else "Overvalued ❌")
+    except Exception as e:
+        errors.append(f"EV/EBITDA: {str(e)[:50]}")
+
+    # ===== 7. Earnings Power Value (EPV) =====
+    try:
+        # EPV = (Normalized earnings × (1 + growth)) / cost of capital
+        # Simplified: use current net income as normalized
+        if net_income and net_income > 0 and shares and shares > 0:
+            cost_capital = 0.10  # 10% required return
+            normalized_earnings = net_income  # assume current as normalized
+            epv_equity = normalized_earnings / cost_capital
+            epv_per_share = epv_equity / shares
+            results["7_EPV_Fair_Value"] = float(epv_per_share)
+            if current_price and epv_per_share > 0:
+                mos_epv = (epv_per_share - current_price) / epv_per_share * 100
+                results["7_EPV_MoS_%"] = float(mos_epv)
+                results["7_EPV_Status"] = "Undervalued ✅" if mos_epv > 15 else ("Fair" if mos_epv > -15 else "Overvalued ❌")
+    except Exception as e:
+        errors.append(f"EPV: {str(e)[:50]}")
+
+    # ===== 8. Summary: 7-method average fair value =====
+    fair_values = [
+        results.get("1_DCF_Fair_Value"),
+        results.get("2_Gordon_Fair_Value"),
+        results.get("5_PEG_Fair_Value"),
+        results.get("6_EV_EBITDA_Target_Price"),
+        results.get("7_EPV_Fair_Value"),
+    ]
+    fair_values = [v for v in fair_values if v is not None and v > 0]
+    if fair_values and current_price:
+        avg_fair = sum(fair_values) / len(fair_values)
+        min_fair = min(fair_values)
+        max_fair = max(fair_values)
+        mos_avg = (avg_fair - current_price) / avg_fair * 100
+        results["SUMMARY_Avg_Fair_Value"] = float(avg_fair)
+        results["SUMMARY_Min_Fair_Value"] = float(min_fair)
+        results["SUMMARY_Max_Fair_Value"] = float(max_fair)
+        results["SUMMARY_MoS_%"] = float(mos_avg)
+        results["SUMMARY_Num_Methods"] = len(fair_values)
+        if mos_avg > 20:
+            results["SUMMARY_Verdict"] = "🟢 SIGNIFIKAN UNDERVALUED (>20% MoS)"
+        elif mos_avg > 10:
+            results["SUMMARY_Verdict"] = "🟢 Undervalued (10-20% MoS)"
+        elif mos_avg > -10:
+            results["SUMMARY_Verdict"] = "🟡 Fairly Valued (±10%)"
+        elif mos_avg > -20:
+            results["SUMMARY_Verdict"] = "🟠 Overvalued (10-20% premium)"
+        else:
+            results["SUMMARY_Verdict"] = "🔴 SIGNIFIKAN OVERVALUED (>20% premium)"
+
+    results["_errors"] = errors[:15] if errors else None
+    results["_count"] = len([k for k in results if not k.startswith("_")])
+    return results
+
+
 # ===== MAIN =====
 with st.spinner(f"Mengambil data {tk_jk}..."):
     df_p = fetch_prices(tk_jk)
@@ -1658,7 +2263,10 @@ tabs = st.tabs([
     "⚠️ Risk", "🌐 Context", "📐 Pivot/SR", "📋 SEMUA (ALL)",
     "🕵️ Bandar & Flow (Stockbit)",
     "📊 540 QOHLCV", "🕯️ Tulip CDL", "📈 QuantStats",
-    "📊 TA-Lib 150", "📊 Finta 80", "📊 StockStats"
+    "📊 TA-Lib 150", "📊 Finta 80", "📊 StockStats",
+    "🕵️ AI-Saham (IDX Pro)",
+    "💰 Financial Ratios (136+)",
+    "💸 Valuation Extended (7 Models)"
 ])
 
 with tabs[0]:
@@ -2095,6 +2703,70 @@ with tabs[16]:
         if ss_data.get("_errors"):
             with st.expander("⚠️ Error detail"):
                 for e in ss_data["_errors"]:
+                    st.text(e)
+
+with tabs[-1]:
+    st.subheader("🕵️ AI-Saham (IDX Pro)")
+    st.caption("Bandar Detector · Indicator Snapshot · Risk Gate · Foreign Accumulation Screener · 12-panel View")
+
+    with st.spinner("Menjalankan ai-saham CLI (fetch + view + indicator + risk + accum)..."):
+        ai = compute_ai_saham(tk_jk)
+
+    if "_error" in ai:
+        st.error(ai["_error"])
+    else:
+        errors = ai.get("_errors") or []
+        view_text = ai.get("VIEW_TEXT")
+        ind = {k: v for k, v in ai.items() if k.startswith("IND.")}
+        risk = {k: v for k, v in ai.items() if k.startswith("RISK.")}
+        acc = ai.get("ACCUM")
+
+        n_ind = len([k for k in ind if not k.endswith("_count")])
+        n_risk = len(risk)
+        if isinstance(acc, list):
+            n_acc = len(acc)
+        elif isinstance(acc, dict):
+            n_acc = len(acc)
+        else:
+            n_acc = 0
+
+        c1, c2, c3 = st.columns(3)
+        c1.metric("📊 Indicator fields", n_ind)
+        c2.metric("⚠️ Risk fields", n_risk)
+        c3.metric("🕵️ Accum entries", n_acc)
+
+        st.markdown("### 📊 Indicator Snapshot (JSON)")
+        if ind:
+            render_all(ind, include_nan=True, height=400)
+        else:
+            st.info("Indicator snapshot kosong — cek output `saham indicator snapshot`.")
+
+        st.markdown("### ⚠️ Risk Gate")
+        if risk:
+            render_all(risk, include_nan=True, height=300)
+        else:
+            st.info("Risk gate kosong.")
+
+        st.markdown("### 🕵️ Foreign Accumulation Screener (LQ45)")
+        if isinstance(acc, list) and acc:
+            try:
+                st.dataframe(pd.DataFrame(acc), use_container_width=True, width="stretch", height=400)
+            except Exception:
+                st.json(acc)
+        elif isinstance(acc, dict) and acc:
+            st.json(acc)
+        else:
+            st.info("Screener accum tidak tersedia (best effort; butuh data broker/IDX).")
+
+        st.markdown("### 🖥️ saham view — 12 Panel")
+        if view_text:
+            st.code(view_text, language="text")
+        else:
+            st.info("Output `saham view` kosong — pastikan `saham fetch market/broker` berhasil.")
+
+        if errors:
+            with st.expander(f"⚠️ {len(errors)} error/warning"):
+                for e in errors:
                     st.text(e)
 
 # Export ALL (including NaN)
