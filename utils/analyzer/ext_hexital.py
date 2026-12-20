@@ -9,7 +9,7 @@ import streamlit as st
 from hexital.indicators import (
     SMA, EMA, WMA, HMA, RSI, MACD, ATR, ADX,
     BBANDS, STOCH, CCI, MFI, OBV, ROC, TRIX,
-    SUPERTREND, VWAP, PSAR, DONCHIAN, KELTNER,
+    VWAP, PSAR, DONCHIAN, KELTNER,
 )
 
 
@@ -30,7 +30,7 @@ HEXITAL_CALLS = [
     ("OBV", OBV, None),
     ("ROC_12", ROC, 12),
     ("TRIX_15", TRIX, 15),
-    ("SUPERTREND", SUPERTREND, None),
+    ("SUPERTREND", None),
     ("VWAP", VWAP, None),
     ("PSAR", PSAR, None),
     ("DONCHIAN", DONCHIAN, 20),

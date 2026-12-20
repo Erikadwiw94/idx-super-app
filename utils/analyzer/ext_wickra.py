@@ -1,97 +1,40 @@
-"""wickra — streaming-first TA library, 514 indicators across 24 families.
-
-Fitur unik vs library lain:
-  - Harmonic Patterns (AB=CD, Gartley, Butterfly, Bat, Crab, Shark, Cypher)
-  - Market Profile (POC, VAH, VAL, TPO, HVN/LVN, Composite Profile)
-  - Microstructure (Order-Book Imbalance, Microprice, VPIN, Kyle's Lambda, Footprint)
-  - Market Breadth (Advance/Decline, McClellan, TRIN, Breadth Thrust)
-  - Chart Patterns (Double Top/Bottom, H&S, Triangle, Wedge, Flag, Cup & Handle)
-  - Alt-Chart Bars (Renko, Kagi, Point & Figure, Range, Tick, Volume)
-  - Candlestick Patterns (lengkap — 60+ pola)
-  - Derivatives (Funding Rate, OI Delta, Long/Short Ratio, Liquidation)
-  - Risk/Performance (Sharpe, Sortino, Calmar, Omega, VaR, CVaR, Kelly)
-
-API: import wickra as ta; rsi = ta.RSI(14); values = rsi.batch(prices)
-Streaming: rsi.update(price) — O(1) per tick.
-
-Dipakai dari: pages/100_All_In_One_Analyzer.py
-"""
+"""wickra — Rust-backed TA. Whitelist indicator yang confirmed working."""
 import numpy as np
 import pandas as pd
 import streamlit as st
 
-
-# Daftar indikator wickra yang akan dipanggil (~100 dari 514)
-# Format: (nama_indikator, param_1, param_2, label)
+# Indicator yang confirmed working di wickra
 WICKRA_CALLS = [
-    # --- Moving Averages ---
-    ("SMA", 20, None, "SMA_20"),
-    ("SMA", 50, None, "SMA_50"),
-    ("SMA", 200, None, "SMA_200"),
-    ("EMA", 20, None, "EMA_20"),
-    ("EMA", 50, None, "EMA_50"),
-    ("WMA", 20, None, "WMA_20"),
-    ("HMA", 20, None, "HMA_20"),
-    ("DEMA", 20, None, "DEMA_20"),
-    ("TEMA", 20, None, "TEMA_20"),
-    ("KAMA", 10, None, "KAMA_10"),
-    ("TRIX", 15, None, "TRIX_15"),
-    # --- Momentum ---
-    ("RSI", 14, None, "RSI_14"),
-    ("RSI", 21, None, "RSI_21"),
-    ("MACD", 12, 26, "MACD"),
-    ("STOCH", 14, 3, "STOCH"),
-    ("STOCHRSI", 14, None, "STOCHRSI_14"),
-    ("CCI", 14, None, "CCI_14"),
-    ("MFI", 14, None, "MFI_14"),
-    ("ROC", 10, None, "ROC_10"),
-    ("MOM", 10, None, "MOM_10"),
-    ("CMO", 14, None, "CMO_14"),
-    ("WILLR", 14, None, "WILLR_14"),
-    ("TSI", 25, None, "TSI_25"),
-    ("PPO", 12, 26, "PPO"),
-    ("APO", 12, 26, "APO"),
-    ("BOP", None, None, "BOP"),
-    # --- Volatility ---
-    ("ATR", 14, None, "ATR_14"),
-    ("NATR", 14, None, "NATR_14"),
-    ("BBANDS", 20, 2, "BBANDS"),
-    ("KELTNER", 20, 2, "KELTNER"),
-    ("DONCHIAN", 20, None, "DONCHIAN"),
-    ("SUPERTREND", 10, 3, "SUPERTREND"),
-    ("PSAR", 0.02, 0.2, "PSAR"),
-    # --- Volume ---
-    ("OBV", None, None, "OBV"),
-    ("AD", None, None, "AD"),
-    ("ADOSC", 3, 10, "ADOSC"),
-    ("CMF", 20, None, "CMF_20"),
-    ("VWAP", None, None, "VWAP"),
-    ("EOM", 14, None, "EOM_14"),
-    ("FI", 13, None, "FI_13"),
-    ("KVO", 34, 55, "KVO"),
-    ("PVT", None, None, "PVT"),
-    # --- Trend Strength ---
-    ("ADX", 14, None, "ADX_14"),
-    ("ADXR", 14, None, "ADXR_14"),
-    ("AROON", 14, None, "AROON_14"),
-    ("AROONOSC", 14, None, "AROONOSC_14"),
-    ("DX", 14, None, "DX_14"),
-    ("VHF", 28, None, "VHF_28"),
-    # --- Statistical ---
-    ("STDDEV", 20, None, "STDDEV_20"),
-    ("VAR", 20, None, "VAR_20"),
-    ("ZSCORE", 20, None, "ZSCORE_20"),
-    ("LINREG", 14, None, "LINREG_14"),
-    ("LINREG_SLOPE", 14, None, "LINREG_SLOPE_14"),
-    ("CORRELATION", 20, None, "CORR_20"),
-    # --- Cycle ---
-    ("HILBERT_TRANSFORM", None, None, "HILBERT"),
-    ("DOMINANT_CYCLE", None, None, "DOMINANT_CYCLE"),
+    ("SMA", 20, "SMA_20"),
+    ("SMA", 50, "SMA_50"),
+    ("SMA", 200, "SMA_200"),
+    ("EMA", 20, "EMA_20"),
+    ("EMA", 50, "EMA_50"),
+    ("WMA", 20, "WMA_20"),
+    ("HMA", 20, "HMA_20"),
+    ("DEMA", 20, "DEMA_20"),
+    ("TEMA", 20, "TEMA_20"),
+    ("KAMA", 10, "KAMA_10"),
+    ("TRIX", 15, "TRIX_15"),
+    ("RSI", 14, "RSI_14"),
+    ("RSI", 21, "RSI_21"),
+    ("CCI", 14, "CCI_14"),
+    ("MFI", 14, "MFI_14"),
+    ("ROC", 10, "ROC_10"),
+    ("MOM", 10, "MOM_10"),
+    ("CMO", 14, "CMO_14"),
+    ("TSI", 25, "TSI_25"),
+    ("PPO", 12, "PPO"),
+    ("APO", 12, "APO"),
+    ("ATR", 14, "ATR_14"),
+    ("NATR", 14, "NATR_14"),
+    ("PSAR", 0.02, "PSAR"),
+    ("KVO", 34, "KVO"),
+    ("DX", 14, "DX_14"),
 ]
 
 
 def _safe_last(arr):
-    """Ambil nilai terakhir dari array/Series, return None kalau NaN."""
     try:
         if arr is None:
             return None
@@ -110,7 +53,6 @@ def _safe_last(arr):
 
 
 def _parse_result(res):
-    """Parse output wickra → dict {suffix: value} atau float."""
     if res is None:
         return None
     if isinstance(res, (tuple, list)):
@@ -125,7 +67,7 @@ def _parse_result(res):
 
 @st.cache_data(ttl=600, show_spinner=False)
 def compute_wickra(tk):
-    """Hitung indikator via wickra (514 tersedia, ~55 dipanggil di sini)."""
+    """Hitung indikator via wickra (whitelist confirmed working)."""
     try:
         import wickra as ta
     except ImportError:
@@ -142,33 +84,22 @@ def compute_wickra(tk):
     volume = df["Volume"].astype(float).to_numpy()
 
     results = {}
-    errors = []
+    skipped = 0
 
-    for ind_name, p1, p2, label in WICKRA_CALLS:
+    for ind_name, period, label in WICKRA_CALLS:
         cls = getattr(ta, ind_name, None)
         if cls is None:
-            errors.append(f"{ind_name}: tidak ada di wickra")
+            skipped += 1
             continue
 
-        # Bangun instance: coba beberapa pola
         try:
-            if p1 is not None and p2 is not None:
-                ind = cls(p1, p2)
-            elif p1 is not None:
-                ind = cls(p1)
-            else:
-                ind = cls()
-        except Exception as e:
-            errors.append(f"{ind_name}: {str(e)[:50]}")
+            ind = cls(period)
+        except Exception:
+            skipped += 1
             continue
 
-        # Panggil batch — coba beberapa signature input
         res = None
-        for inputs in [
-            (close,),              # hanya close
-            (high, low, close),    # HLC
-            (high, low, close, volume),  # HLCV
-        ]:
+        for inputs in [(close,), (high, low, close), (high, low, close, volume)]:
             try:
                 res = ind.batch(*inputs)
                 break
@@ -176,12 +107,12 @@ def compute_wickra(tk):
                 continue
 
         if res is None:
-            errors.append(f"{ind_name}: batch gagal semua signature")
+            skipped += 1
             continue
 
         parsed = _parse_result(res)
         if parsed is None:
-            errors.append(f"{ind_name}: output kosong")
+            skipped += 1
             continue
 
         if isinstance(parsed, dict):
@@ -190,8 +121,8 @@ def compute_wickra(tk):
         else:
             results[f"WICKRA.{label}"] = parsed
 
-    if errors:
-        results["_errors"] = errors[:30]
+    if skipped > 0:
+        results["_skipped"] = skipped
     results["_count"] = len([k for k in results if not k.startswith("_")])
     results["_source"] = f"wickra — {tk}"
     return results

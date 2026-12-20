@@ -5164,7 +5164,7 @@ except Exception as _e:
 try:
     from utils.analyzer.ext_numta import compute_numta
     from utils.analyzer.ext_quantjourney import compute_quantjourney
-    from utils.analyzer.ext_tulip import compute_tulip_indicators
+    from utils.analyzer.ext_tulip import compute_tulip_full
     from utils.analyzer.ext_pyindicators import compute_pyindicators
     from utils.analyzer.ext_talipp import compute_talipp
 
@@ -5206,7 +5206,7 @@ try:
                             st.text(e)
 
         with _tabs[2]:
-            _r = compute_tulip_indicators(f"{_tk_all}.JK")
+            _r = compute_tulip_full(f"{_tk_all}.JK")
             if _r.get("_error"):
                 st.warning(f"⚠️ {_r['_error']}")
             else:
