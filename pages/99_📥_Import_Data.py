@@ -104,3 +104,50 @@ else:
             filtered_data = saved[(saved['date'].dt.strftime('%Y-%m-%d') == selected_date) & (saved['ticker'] == selected_ticker)]
             
         st.dataframe(filtered_data, width="stretch")
+
+
+# ==================== AUTO-IMPORT EXCEL → DB ====================
+st.divider()
+st.header("🔄 Auto-Import Excel → Database")
+
+try:
+    from utils.data_hybrid import (
+        refresh_db_from_excel, latest_excel_date, latest_db_stats, EXCEL_DIR
+    )
+    from pathlib import Path
+
+    _folder = Path(EXCEL_DIR)
+    _folder.mkdir(parents=True, exist_ok=True)
+    _xlsx_count = len(list(_folder.glob("Ringkasan Saham-*.xlsx")))
+
+    _col1, _col2, _col3 = st.columns(3)
+    _col1.metric("Excel di folder", _xlsx_count)
+    _col2.metric("Excel terbaru", latest_excel_date() or "—")
+    _st = latest_db_stats()
+    _col3.metric("DB EOD terbaru", _st.get("max_date") or "—")
+
+    st.caption(f"📁 Folder: `{_folder}`")
+    st.caption(
+        "Letakkan file `Ringkasan Saham-YYYYMMDD.xlsx` di folder di atas, "
+        "lalu klik tombol Import — file yang sudah ada di DB akan dilewati."
+    )
+
+    if _xlsx_count == 0:
+        st.info("📭 Folder masih kosong. Upload Excel dulu lewat form di atas.")
+    else:
+        if st.button("🚀 Import semua Excel yang belum ada di DB", type="primary", width="stretch"):
+            with st.spinner(f"Memproses {_xlsx_count} file Excel..."):
+                _r = refresh_db_from_excel(EXCEL_DIR)
+            if _r["imported"] > 0:
+                st.success(f"✅ Imported: {_r['imported']} · Skipped: {_r['skipped']}")
+            elif _r["skipped"] > 0:
+                st.info(f"ℹ️ Semua {_r['skipped']} file sudah ada di DB")
+            if _r["errors"]:
+                with st.expander(f"⚠️ {len(_r['errors'])} error"):
+                    for _e in _r["errors"][:30]:
+                        st.text(_e)
+
+except ImportError as _e:
+    st.warning(f"Module data_hybrid belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error auto-import: {_e}")

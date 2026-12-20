@@ -293,7 +293,7 @@ def compute_stat_risk(tk):
         return {}
 
     c = df["Close"]
-    rets = c.pct_change().dropna()
+    rets = c.pct_change(fill_method=None).dropna()
     results = {}
 
     # Statistical
@@ -339,7 +339,7 @@ def compute_stat_risk(tk):
     try:
         ihsg = yf.Ticker("^JKSE").history(period="1y", auto_adjust=False)
         if not ihsg.empty:
-            ir = ihsg["Close"].pct_change().dropna()
+            ir = ihsg["Close"].pct_change(fill_method=None).dropna()
             common = rets.index.intersection(ir.index)
             if len(common) > 30:
                 sr = rets.loc[common]
@@ -572,6 +572,15 @@ def compute_sentiment(news):
 def evaluate_screener_extended(ticker, tk_jk, master_row, db_row, ta_data):
     df_p = fetch_prices(tk_jk)
     results = []
+    # FZN bandar data (Stockbit) — untuk item 30/34/35/36/37
+    _fzn_bandar = {}
+    _fzn_broker = {}
+    try:
+        from utils.analyzer.ext_fzn_idx import compute_fzn_bandar_detect, compute_fzn_broker_summary
+        _fzn_bandar = compute_fzn_bandar_detect(ticker) or {}
+        _fzn_broker = compute_fzn_broker_summary(ticker) or {}
+    except Exception:
+        pass
     if df_p is None or df_p.empty:
         return results
     df_p = df_p.dropna(subset=["Close"]).copy()
@@ -661,8 +670,28 @@ def evaluate_screener_extended(ticker, tk_jk, master_row, db_row, ta_data):
     else:
         add(55, "Momentum", "RSI < 50 atau > 80 (Veto)", "Veto", "🔒", "RSI tidak tersedia")
 
-    add(34, "Broker", "Big Acc > Big Dist", "Veto", "🔒", "Butuh broker live")
-    add(37, "Broker", "Bebas Broker Hama", "Veto", "🔒", "Butuh broker live")
+    if _fzn_bandar and not _fzn_bandar.get("_error"):
+        _sig34 = str(_fzn_bandar.get("FZN.BANDAR.signal", "")).lower()
+        _np34 = _fzn_bandar.get("FZN.BANDAR.net_pct") or 0
+        _is_acc34 = _sig34 == "accumulation" and _np34 >= 15
+        _is_dist34 = _sig34 == "distribution" and _np34 <= -15
+        add(34, "Broker", "Big Acc > Big Dist", "Veto", "✅" if (_is_acc34 and not _is_dist34) else "❌", f"{_sig34} {_np34:+.1f}%")
+    else:
+        add(34, "Broker", "Big Acc > Big Dist", "Veto", "🔒", "Butuh broker live")
+    if _fzn_broker and not _fzn_broker.get("_error"):
+        _buyers37 = _fzn_broker.get("_buyers_top10", [])
+        _sellers37 = _fzn_broker.get("_sellers_top10", [])
+        if _buyers37 and _sellers37:
+            _tb37 = _buyers37[0].get("value", 0) or 0
+            _ts37 = _sellers37[0].get("value", 0) or 0
+            _ok37 = _tb37 > _ts37
+            add(37, "Broker", "Bebas Broker Hama", "Veto",
+                "✅" if _ok37 else "❌",
+                f"TopBuy {_buyers37[0].get('code','?')}: {_tb37/1e9:.1f}B vs TopSell {_sellers37[0].get('code','?')}: {_ts37/1e9:.1f}B")
+        else:
+            add(37, "Broker", "Bebas Broker Hama", "Veto", "🔒", "Data broker kosong")
+    else:
+        add(37, "Broker", "Bebas Broker Hama", "Veto", "🔒", "Butuh broker live")
     add(66, "Closing", "Benteng Atas 15.25", "Veto", "🔒", "Butuh data real-time")
     add(67, "Closing", "Net Flow 15m Positif", "Veto", "🔒", "Butuh data real-time")
     add(69, "Closing", "Tidak Ada Ask Raksasa", "Veto", "🔒", "Butuh orderbook")
@@ -694,7 +723,16 @@ def evaluate_screener_extended(ticker, tk_jk, master_row, db_row, ta_data):
     else:
         add(26, "Data Dasar", "Non-Reg Vol < 50%", "Wajib", "🔒", "—")
 
-    add(29, "Filter", "Tidak Overbought 3 Hari (<20%)", "Wajib", "⚠️", "Belum diimplementasi")
+    # SCREENER_4ITEMS_V1 — item 29
+    try:
+        if len(df_p) > 3:
+            _ret3 = (df_p["Close"].iloc[-1] / df_p["Close"].iloc[-4] - 1) * 100
+            add(29, "Filter", "Tidak Overbought 3 Hari (<20%)", "Wajib",
+                "✅" if _ret3 < 20 else "❌", f"{_ret3:+.1f}%")
+        else:
+            add(29, "Filter", "Tidak Overbought 3 Hari (<20%)", "Wajib", "🔒", "Data < 4 bar")
+    except Exception as _e29:
+        add(29, "Filter", "Tidak Overbought 3 Hari (<20%)", "Wajib", "⚠️", str(_e29)[:40])
 
     ma20 = ma50 = ma60 = ma200 = None
     for k, v_ in (ta_data or {}).items():
@@ -737,10 +775,44 @@ def evaluate_screener_extended(ticker, tk_jk, master_row, db_row, ta_data):
     else:
         add(53, "Momentum", "MACD Bullish", "Wajib", "🔒", "—")
 
-    add(30, "Broker", "Top Broker Net Buy", "Wajib", "🔒", "Butuh broker live")
-    add(35, "Bandarmology", "Bandar Value & Movement", "Wajib", "🔒", "Butuh broker live")
-    add(36, "Bandarmology", "Bandar Volume Lonjakan", "Wajib", "🔒", "Butuh broker live")
-    add(62, "Konfirmasi", "Close > VWAP", "Wajib", "⚠️", "Lihat tab Context")
+    if _fzn_bandar and not _fzn_bandar.get("_error"):
+        _nv30 = _fzn_bandar.get("FZN.BANDAR.net_value") or 0
+        add(30, "Broker", "Top Broker Net Buy", "Wajib",
+            "✅" if _nv30 > 0 else "❌",
+            f"net {_nv30/1e9:+.1f}B")
+    else:
+        add(30, "Broker", "Top Broker Net Buy", "Wajib", "🔒", "Butuh broker live")
+    if _fzn_bandar and not _fzn_bandar.get("_error"):
+        _sig35 = str(_fzn_bandar.get("FZN.BANDAR.signal", "")).lower()
+        _ph35 = _fzn_bandar.get("FZN.BANDAR.phase", "")
+        add(35, "Bandarmology", "Bandar Value & Movement", "Wajib",
+            "✅" if _sig35 == "accumulation" else ("❌" if _sig35 == "distribution" else "⚠️"),
+            f"{_sig35} · {_ph35}")
+    else:
+        add(35, "Bandarmology", "Bandar Value & Movement", "Wajib", "🔒", "Butuh broker live")
+    if _fzn_bandar and not _fzn_bandar.get("_error"):
+        _nl36 = _fzn_bandar.get("FZN.BANDAR.net_lots") or 0
+        _tl36 = _fzn_bandar.get("FZN.BANDAR.total_lots") or 1
+        _nls36 = (_nl36 / _tl36 * 100) if _tl36 > 0 else 0
+        add(36, "Bandarmology", "Bandar Volume Lonjakan", "Wajib",
+            "✅" if _nls36 >= 5 else "❌",
+            f"net {_nls36:+.1f}% lots")
+    else:
+        add(36, "Bandarmology", "Bandar Volume Lonjakan", "Wajib", "🔒", "Butuh broker live")
+    # SCREENER_4ITEMS_V1 — item 62
+    try:
+        if len(df_p) > 0 and df_p["Volume"].sum() > 0:
+            _typical62 = (df_p["High"] + df_p["Low"] + df_p["Close"]) / 3
+            _vwap62 = (_typical62 * df_p["Volume"]).cumsum() / df_p["Volume"].cumsum()
+            _vwap_now62 = _vwap62.iloc[-1]
+            _close_now62 = df_p["Close"].iloc[-1]
+            add(62, "Konfirmasi", "Close > VWAP", "Wajib",
+                "✅" if _close_now62 > _vwap_now62 else "❌",
+                f"C:{_close_now62:.0f} VWAP:{_vwap_now62:.0f}")
+        else:
+            add(62, "Konfirmasi", "Close > VWAP", "Wajib", "🔒", "Volume 0")
+    except Exception as _e62:
+        add(62, "Konfirmasi", "Close > VWAP", "Wajib", "⚠️", str(_e62)[:40])
     add(64, "Konteks", "Korelasi Sektor Positif", "Wajib", "🔒", "Butuh data sektor")
 
     add(9, "Data Dasar", "Low > Prev Close (Ideal)", "Ideal",
@@ -773,12 +845,46 @@ def evaluate_screener_extended(ticker, tk_jk, master_row, db_row, ta_data):
     for k, v_ in (ta_data or {}).items():
         if "ATR" in k and "NATR" not in k:
             atr = v_; break
-    if atr is not None:
-        add(60, "Volatilitas", "ATR Meningkat", "Ideal", "⚠️", f"ATR {atr:.2f}")
-    else:
-        add(60, "Volatilitas", "ATR Meningkat", "Ideal", "🔒", "—")
+    # SCREENER_4ITEMS_V1 — item 60
+    try:
+        if len(df_p) > 20:
+            import pandas_ta_classic as _ta60
+            _atr_series60 = _ta60.atr(df_p["High"], df_p["Low"], df_p["Close"], length=14)
+            if _atr_series60 is not None and len(_atr_series60.dropna()) > 6:
+                _atr_now60 = _atr_series60.iloc[-1]
+                _atr_prev60 = _atr_series60.iloc[-6]
+                if _atr_prev60 and _atr_prev60 > 0:
+                    _atr_chg60 = (_atr_now60 - _atr_prev60) / _atr_prev60 * 100
+                    add(60, "Volatilitas", "ATR Meningkat", "Ideal",
+                        "✅" if _atr_chg60 > 5 else "❌",
+                        f"ATR {_atr_now60:.2f} ({_atr_chg60:+.1f}% 5d)")
+                else:
+                    add(60, "Volatilitas", "ATR Meningkat", "Ideal", "🔒", "ATR prev 0")
+            else:
+                add(60, "Volatilitas", "ATR Meningkat", "Ideal", "🔒", "Data ATR kurang")
+        else:
+            add(60, "Volatilitas", "ATR Meningkat", "Ideal", "🔒", "Data < 20 bar")
+    except Exception as _e60:
+        add(60, "Volatilitas", "ATR Meningkat", "Ideal", "⚠️", str(_e60)[:40])
 
-    add(51, "Candlestick", "Candlestick Bullish Primer", "Wajib/Ideal", "⚠️", "Lihat tab Candlestick")
+    # SCREENER_4ITEMS_V1 — item 51
+    try:
+        import pandas_ta_classic as _ta51
+        _cdl51 = _ta51.cdl_pattern(
+            df_p["Open"], df_p["High"], df_p["Low"], df_p["Close"],
+            name=["engulfing", "hammer", "morningstar", "dragonflydoji", "piercing"]
+        )
+        _bull51 = []
+        if _cdl51 is not None and len(_cdl51) > 0:
+            for _col in _cdl51.columns:
+                _v = _cdl51[_col].iloc[-1]
+                if _v is not None and _v > 0:
+                    _bull51.append(_col.replace("CDL_", "").lower())
+        add(51, "Candlestick", "Candlestick Bullish Primer", "Wajib/Ideal",
+            "✅" if _bull51 else "❌",
+            ", ".join(_bull51[:3]) if _bull51 else "Tidak ada")
+    except Exception as _e51:
+        add(51, "Candlestick", "Candlestick Bullish Primer", "Wajib/Ideal", "⚠️", str(_e51)[:40])
     add(71, "Eksekusi", "Pre-Opening Gap Up", "Final", "🔒", "Butuh data pre-open")
     add(72, "Eksekusi", "Net Flow Pre-Opening", "Final", "🔒", "Butuh data pre-open")
 
@@ -819,7 +925,7 @@ def render_all(data, include_nan=True, height=500):
             rows.append({"Indicator": k, "Value": val, "Status": "✅"})
 
     if rows:
-        st.dataframe(pd.DataFrame(rows), use_container_width=True, width="stretch", height=height)
+        st.dataframe(pd.DataFrame(rows), width="stretch", height=height)
 
     st.caption(f"✅ {n_valid} valid · ⚠️ {n_nan} NaN · Total {n_valid + n_nan}")
 
@@ -933,6 +1039,30 @@ def compute_total_score(ta_data, fund_data, bandar_data, sentiment_data, stat_ri
     bid_ratio = (bandar_data or {}).get("Bid_Offer_Ratio")
     if bid_ratio is not None and not pd.isna(bid_ratio):
         band += 10 if bid_ratio > 1 else -5
+
+    # Bandar FZN (Stockbit live) — tambahan ±40 dari signal/net_pct/foreign_net
+    try:
+        _tk_fzn_s = st.session_state.get("ev3_last_tk", None)
+        if _tk_fzn_s:
+            from utils.analyzer.ext_fzn_idx import compute_fzn_bandar_detect as _cbfd
+            _bf_s = _cbfd(_tk_fzn_s) or {}
+            if _bf_s and not _bf_s.get("_error"):
+                _sig_s = str(_bf_s.get("FZN.BANDAR.signal", "")).lower()
+                _np_s = _bf_s.get("FZN.BANDAR.net_pct") or 0
+                _fn_s = _bf_s.get("FZN.BANDAR.foreign_net_value") or 0
+                if _sig_s == "accumulation":
+                    band += 15
+                elif _sig_s == "distribution":
+                    band -= 15
+                if _np_s >= 15: band += 15
+                elif _np_s >= 5: band += 10
+                elif _np_s <= -15: band -= 15
+                elif _np_s <= -5: band -= 10
+                if _fn_s > 0: band += 10
+                elif _fn_s < 0: band -= 10
+    except Exception:
+        pass
+
     scores["bandar"] = max(0, min(100, band))
 
     # === SENTIMENT SCORE (10%) ===
@@ -1336,7 +1466,7 @@ def compute_quantstats(tk):
     if df_p is None or df_p.empty or len(df_p) < 30:
         return {}
 
-    rets = df_p["Close"].pct_change().dropna()
+    rets = df_p["Close"].pct_change(fill_method=None).dropna()
     if rets.empty:
         return {}
 
@@ -2509,7 +2639,7 @@ def compute_seasonality(tk):
         df5 = pd.DataFrame()
     if df5.empty or len(df5) < 250:
         return {"_error": "Need 1+ year data"}
-    returns = df5["Close"].pct_change().dropna()
+    returns = df5["Close"].pct_change(fill_method=None).dropna()
     month_names = {1:'Jan',2:'Feb',3:'Mar',4:'Apr',5:'May',6:'Jun',
                    7:'Jul',8:'Aug',9:'Sep',10:'Oct',11:'Nov',12:'Dec'}
     results = {}
@@ -2554,7 +2684,7 @@ def compute_correlation_matrix(tk):
     merged = pd.DataFrame(df_list).dropna()
     if len(merged) < 30:
         return {"_error": "Insufficient common dates"}
-    corr = merged.pct_change().dropna().corr()
+    corr = merged.pct_change(fill_method=None).dropna().corr()
     results = {}
     for other in corr.columns:
         if other == "Ticker": continue
@@ -2762,7 +2892,7 @@ def compute_market_regime():
     sma50 = c.rolling(50).mean().iloc[-1]
     sma200 = c.rolling(200).mean().iloc[-1]
     current = c.iloc[-1]
-    rets = c.pct_change().dropna()
+    rets = c.pct_change(fill_method=None).dropna()
     ann_vol = rets.std() * np.sqrt(252) * 100
     # Regime logic
     if current > sma50 > sma200 and ann_vol < 25:
@@ -2821,7 +2951,7 @@ def compute_dividend_extended(tk):
         results["Years_With_Dividend"] = len(annual)
         # Growth
         if len(annual) >= 2:
-            yoy_growths = annual.pct_change().dropna() * 100
+            yoy_growths = annual.pct_change(fill_method=None).dropna() * 100
             results["Avg_Growth_%"] = round(float(yoy_growths.mean()), 2)
             if len(annual) >= 4:
                 cagr = ((annual.iloc[-1] / annual.iloc[0]) ** (1/(len(annual)-1)) - 1) * 100
@@ -3062,7 +3192,7 @@ def compute_backtest_quick(tk, fast=20, slow=50):
     # Shift 1 to avoid look-ahead
     position = signal.shift(1).fillna(0)
     # Returns
-    rets = c.pct_change().fillna(0)
+    rets = c.pct_change(fill_method=None).fillna(0)
     strat_rets = rets * position
 
     # Equity curve
@@ -3388,7 +3518,7 @@ def compute_advanced_risk(tk):
     df = fetch_prices(tk)
     if df is None or df.empty or len(df) < 60:
         return {"_error": "Need 60+ bars"}
-    rets = df["Close"].astype(float).pct_change().dropna()
+    rets = df["Close"].astype(float).pct_change(fill_method=None).dropna()
     if len(rets) < 30: return {"_error": "Not enough returns"}
 
     ann_ret = rets.mean() * 252
@@ -3402,7 +3532,7 @@ def compute_advanced_risk(tk):
     try:
         ihsg = yf.Ticker("^JKSE").history(period="1y", auto_adjust=False)
         if not ihsg.empty:
-            ir = ihsg["Close"].pct_change().dropna()
+            ir = ihsg["Close"].pct_change(fill_method=None).dropna()
             common = rets.index.intersection(ir.index)
             if len(common) > 30:
                 sr = rets.loc[common]; ir2 = ir.loc[common]
@@ -3461,7 +3591,7 @@ def compute_advanced_risk(tk):
     try:
         ihsg = yf.Ticker("^JKSE").history(period="1y", auto_adjust=False)
         if not ihsg.empty:
-            ir = ihsg["Close"].pct_change().dropna()
+            ir = ihsg["Close"].pct_change(fill_method=None).dropna()
             common = rets.index.intersection(ir.index)
             if len(common) > 30:
                 sr = rets.loc[common]; ir2 = ir.loc[common]
@@ -3487,7 +3617,7 @@ def compute_monte_carlo(tk, n_sims=1000, horizon=30):
     df = fetch_prices(tk)
     if df is None or df.empty or len(df) < 60:
         return {"_error": "Need 60+ bars"}
-    rets = df["Close"].astype(float).pct_change().dropna()
+    rets = df["Close"].astype(float).pct_change(fill_method=None).dropna()
     if len(rets) < 30: return {"_error": "Not enough returns"}
 
     current = float(df["Close"].iloc[-1])
@@ -3526,7 +3656,7 @@ def compute_kelly_criterion(tk):
     df = fetch_prices(tk)
     if df is None or df.empty or len(df) < 60:
         return {"_error": "Need 60+ bars"}
-    rets = df["Close"].astype(float).pct_change().dropna()
+    rets = df["Close"].astype(float).pct_change(fill_method=None).dropna()
     wins = rets[rets > 0]
     losses = rets[rets < 0]
     if len(wins) == 0 or len(losses) == 0:
@@ -3585,7 +3715,7 @@ def compute_volatility_cone(tk):
     if df is None or df.empty or len(df) < 120:
         return {"_error": "Need 120+ bars"}
     c = df["Close"].astype(float)
-    rets = c.pct_change().dropna()
+    rets = c.pct_change(fill_method=None).dropna()
     results = {"Current_Vol_20d_%": round(float(rets.tail(20).std() * np.sqrt(252) * 100), 2)}
 
     for window in [5, 10, 20, 30, 60, 90]:
@@ -3615,7 +3745,7 @@ def compute_autocorr_variance(tk):
     df = fetch_prices(tk)
     if df is None or df.empty or len(df) < 100:
         return {"_error": "Need 100+ bars"}
-    rets = df["Close"].astype(float).pct_change().dropna()
+    rets = df["Close"].astype(float).pct_change(fill_method=None).dropna()
     if len(rets) < 60: return {"_error": "Not enough returns"}
 
     results = {}
@@ -4009,7 +4139,7 @@ if _selected_idx == 2:
         elif f_opt == "❌ Gagal": df_sc = df_sc[df_sc["Lulus"] == "❌"]
         elif f_opt == "🔒 Manual": df_sc = df_sc[df_sc["Lulus"] == "🔒"]
         elif f_opt == "⚠️ Belum": df_sc = df_sc[df_sc["Lulus"] == "⚠️"]
-        st.dataframe(df_sc, use_container_width=True, width="stretch", height=500)
+        st.dataframe(df_sc, width="stretch", height=500)
 
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("✅ Lulus", sum(1 for r in screener if r["Lulus"] == "✅"))
@@ -4110,18 +4240,18 @@ if _selected_idx == 10:
             fig1.add_trace(go.Scatter(x=ddf.index, y=ddf["bandar_movement_cum"], mode="lines", name="Bandar Movement"))
             fig1.add_trace(go.Scatter(x=ddf.index, y=ddf["bandar_movement_ma10"], mode="lines", name="MA10", line=dict(dash="dash")))
             fig1.update_layout(title="Bandar Movement (Kumulatif Volume Top 3 Broker)", height=350, template="plotly_dark")
-            st.plotly_chart(fig1, use_container_width=True, width="stretch")
+            st.plotly_chart(fig1, width="stretch")
             
             fig2 = go.Figure()
             fig2.add_trace(go.Scatter(x=ddf.index, y=ddf["bandar_value_cum"], mode="lines", name="Bandar Value"))
             fig2.add_trace(go.Scatter(x=ddf.index, y=ddf["bandar_value_ma10"], mode="lines", name="MA10", line=dict(dash="dash")))
             fig2.update_layout(title="Bandar Value (Kumulatif Nilai Top 3 Broker)", height=350, template="plotly_dark")
-            st.plotly_chart(fig2, use_container_width=True, width="stretch")
+            st.plotly_chart(fig2, width="stretch")
             
             colors = ["#00c853" if v >= 0 else "#ff5252" for v in ddf["bandar_volume_net"]]
             fig3 = go.Figure(go.Bar(x=ddf.index, y=ddf["bandar_volume_net"], marker_color=colors))
             fig3.update_layout(title="Bandar Volume (Net Volume Top 3 Broker)", height=350, template="plotly_dark")
-            st.plotly_chart(fig3, use_container_width=True, width="stretch")
+            st.plotly_chart(fig3, width="stretch")
     else:
         st.info("""
         ℹ️ **Data broker per-saham (Top 3 broker) tidak tersedia.**
@@ -4157,7 +4287,7 @@ if _selected_idx == 10:
                 height=350, template="plotly_dark",
                 yaxis_title="Net Foreign (Billion Rp)",
             )
-            st.plotly_chart(fig4, use_container_width=True, width="stretch")
+            st.plotly_chart(fig4, width="stretch")
         
         with col_b:
             colors4 = ["#00c853" if v >= 0 else "#ff5252" for v in p["foreign_net"]]
@@ -4170,7 +4300,7 @@ if _selected_idx == 10:
                 height=350, template="plotly_dark",
                 yaxis_title="Net Foreign (Million Rp)",
             )
-            st.plotly_chart(fig5, use_container_width=True, width="stretch")
+            st.plotly_chart(fig5, width="stretch")
         
         col_c, col_d = st.columns(2)
         
@@ -4186,7 +4316,7 @@ if _selected_idx == 10:
                     height=350, template="plotly_dark",
                     yaxis_title="Foreign Strength (%)",
                 )
-                st.plotly_chart(fig6, use_container_width=True, width="stretch")
+                st.plotly_chart(fig6, width="stretch")
         
         with col_d:
             if "frequency" in p.columns:
@@ -4198,7 +4328,7 @@ if _selected_idx == 10:
                     title="Frequency Analyzer (Frekuensi + MA20)",
                     height=350, template="plotly_dark",
                 )
-                st.plotly_chart(fig7, use_container_width=True, width="stretch")
+                st.plotly_chart(fig7, width="stretch")
         
         # Bandar Proxy Score
         st.markdown("### 🎯 Bandar Proxy Score")
@@ -4469,7 +4599,7 @@ if _selected_idx == 17:
         st.markdown("### 🕵️ Foreign Accumulation Screener (LQ45)")
         if isinstance(acc, list) and acc:
             try:
-                st.dataframe(pd.DataFrame(acc), use_container_width=True, width="stretch", height=400)
+                st.dataframe(pd.DataFrame(acc), width="stretch", height=400)
             except Exception:
                 st.json(acc)
         elif isinstance(acc, dict) and acc:
@@ -4610,7 +4740,7 @@ if _selected_idx == 27:
             try:
                 df_show = fs[key]
                 if not df_show.empty:
-                    st.dataframe(df_show.head(30), use_container_width=True, width="stretch", height=400)
+                    st.dataframe(df_show.head(30), width="stretch", height=400)
                     shown += 1
             except Exception as e:
                 st.warning(f"Display error: {e}")
@@ -4680,7 +4810,7 @@ if _selected_idx == 33:
         c3.metric("Avg PER", peer.get("Avg_PER", "—"))
         c4.metric("Avg PBV", peer.get("Avg_PBV", "—"))
         if peer.get("Peer_Table"):
-            st.dataframe(pd.DataFrame(peer["Peer_Table"]), use_container_width=True, width="stretch", height=400)
+            st.dataframe(pd.DataFrame(peer["Peer_Table"]), width="stretch", height=400)
         peer_clean = {k: v for k, v in peer.items() if not k.startswith("_") and k != "Peer_Table" and not isinstance(v, list)}
         render_all(peer_clean, include_nan=True, height=200)
 
@@ -5027,3 +5157,555 @@ except ImportError as _e:
     st.warning(f"Module data_hybrid belum ada: {_e}")
 except Exception as _e:
     st.error(f"Error data hybrid: {_e}")
+
+
+# ==================== ALL EXTERNAL INDICATORS (V1) ====================
+# ALL_INDICATORS_EXT_V1 — numta + quantjourney + tulip + pyindicators + talipp
+try:
+    from utils.analyzer.ext_numta import compute_numta
+    from utils.analyzer.ext_quantjourney import compute_quantjourney
+    from utils.analyzer.ext_tulip import compute_tulip_indicators
+    from utils.analyzer.ext_pyindicators import compute_pyindicators
+    from utils.analyzer.ext_talipp import compute_talipp
+
+    _tk_all = st.session_state.get("ev3_last_tk", "")
+    if _tk_all:
+        st.divider()
+        st.header("🧩 Indikator Tambahan (numta + quantjourney + tulip + pyindicators + talipp)")
+        st.caption(
+            "Kumpulan indikator dari library eksternal yang belum ada di pandas_ta. "
+            "Masing-masing punya keunikan: numta (streaming), quantjourney (Numba), "
+            "tulip-rs (100+ indikator), pyindicators (NWE, Order Blocks), talipp (incremental)."
+        )
+
+        _tabs = st.tabs([
+            "📊 numta", "⚡ quantjourney", "🌷 tulip-rs",
+            "🎯 pyindicators", "📈 talipp"
+        ])
+
+        with _tabs[0]:
+            _r = compute_numta(f"{_tk_all}.JK")
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                render_all(_r, include_nan=True)
+                if _r.get("_errors"):
+                    with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                        for e in _r["_errors"]:
+                            st.text(e)
+
+        with _tabs[1]:
+            _r = compute_quantjourney(f"{_tk_all}.JK")
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                render_all(_r, include_nan=True)
+                if _r.get("_errors"):
+                    with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                        for e in _r["_errors"]:
+                            st.text(e)
+
+        with _tabs[2]:
+            _r = compute_tulip_indicators(f"{_tk_all}.JK")
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                render_all(_r, include_nan=True)
+                if _r.get("_errors"):
+                    with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                        for e in _r["_errors"]:
+                            st.text(e)
+
+        with _tabs[3]:
+            _r = compute_pyindicators(f"{_tk_all}.JK")
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                render_all(_r, include_nan=True)
+                if _r.get("_errors"):
+                    with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                        for e in _r["_errors"]:
+                            st.text(e)
+
+        with _tabs[4]:
+            _r = compute_talipp(f"{_tk_all}.JK")
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                render_all(_r, include_nan=True)
+                if _r.get("_errors"):
+                    with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                        for e in _r["_errors"]:
+                            st.text(e)
+
+except ImportError as _e:
+    st.warning(f"Beberapa module belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error tambahan indikator: {_e}")
+
+
+# ==================== FZN0X/IDX CLI — Live IDX Data ====================
+try:
+    from utils.analyzer.ext_fzn_idx import (
+        compute_fzn_quote, compute_fzn_technical,
+        compute_fzn_fundamental, compute_fzn_market_overview,
+        compute_fzn_broker_summary, compute_fzn_bandar_detect,
+    )
+    _tk_fzn = st.session_state.get("ev3_last_tk", "")
+    if _tk_fzn:
+        st.divider()
+        st.header("🔌 fzn0x/idx — Live IDX Data (CLI wrapper)")
+        st.caption(
+            "Data live dari ihsg-cli (npm: ihsg-cli). "
+            "Harga delay ~15 menit. Broker summary & bandar detect dari Stockbit (session logged in)."
+        )
+
+        _tabs = st.tabs([
+            "💰 Quote", "📊 Technical", "📈 Fundamental",
+            "🌐 Market", "🕵️ Broker Summary", "🎯 Bandar Detect"
+        ])
+
+        with _tabs[0]:
+            _r = compute_fzn_quote(_tk_fzn)
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                _c1, _c2, _c3, _c4 = st.columns(4)
+                _c1.metric("Harga", f"Rp {(_r.get('FZN.Price') or 0):,.0f}")
+                _c2.metric("Change", f"{(_r.get('FZN.Change') or 0):+,.0f}",
+                          f"{(_r.get('FZN.Change_%') or 0):+.2f}%")
+                _c3.metric("PE (TTM)", f"{(_r.get('FZN.PE_Trailing') or 0):.2f}")
+                _c4.metric("Div Yield", f"{(_r.get('FZN.DivYield_%') or 0):.2f}%")
+                st.caption(f"Provider: {_r.get('_provider', '?')} · {_r.get('_source', '')}")
+                render_all(_r, include_nan=False)
+
+        with _tabs[1]:
+            _r = compute_fzn_technical(_tk_fzn)
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                render_all(_r, include_nan=False)
+
+        with _tabs[2]:
+            _r = compute_fzn_fundamental(_tk_fzn)
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                render_all(_r, include_nan=False)
+
+        with _tabs[3]:
+            _r = compute_fzn_market_overview()
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                _c1, _c2, _c3, _c4 = st.columns(4)
+                _c1.metric("IHSG", f"{(_r.get('MARKET.IHSG') or 0):,.2f}",
+                          f"{(_r.get('MARKET.IHSG_Chg') or 0):+.2f}")
+                _c2.metric("Advancing", f"{(_r.get('MARKET.Advancing') or 0):,}")
+                _c3.metric("Declining", f"{(_r.get('MARKET.Declining') or 0):,}")
+                _c4.metric("Turnover", f"{(_r.get('MARKET.Turnover') or 0):,.0f}")
+                render_all(_r, include_nan=False)
+
+        with _tabs[4]:
+            _r = compute_fzn_broker_summary(_tk_fzn)
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                _sym = _r.get("FZN.BROKER.symbol", _tk_fzn)
+                _name = _r.get("FZN.BROKER.name", "")
+                _from = _r.get("FZN.BROKER.date_from", "?")
+                _to = _r.get("FZN.BROKER.date_to", "?")
+                st.subheader(f"🕵️ Broker Summary — {_sym} · {_name}")
+                st.caption(f"Periode: {_from} s/d {_to}")
+                _c1, _c2, _c3, _c4 = st.columns(4)
+                _c1.metric("Total Value", f"Rp {(_r.get('FZN.BROKER.total_value') or 0)/1e12:.2f}T")
+                _c2.metric("Total Lots", f"{(_r.get('FZN.BROKER.total_lots') or 0)/1e3:.2f}K")
+                _c3.metric("Foreign Net", f"Rp {(_r.get('FZN.BROKER.foreign_net_value') or 0)/1e9:+.1f}B")
+                _c4.metric("Avg Price", f"Rp {(_r.get('FZN.BROKER.average_price') or 0):,.0f}")
+
+                _buyers = _r.get("_buyers_top10", [])
+                if _buyers:
+                    st.subheader("🏆 Top 10 Buyers")
+                    _df_b = pd.DataFrame(_buyers)
+                    if "value" in _df_b.columns:
+                        _df_b["value_B"] = _df_b["value"] / 1e9
+                    _cols_b = [c for c in ["rank", "code", "name", "kind", "lots", "value_B", "average_price"] if c in _df_b.columns]
+                    st.dataframe(_df_b[_cols_b], width="stretch", hide_index=True)
+
+                _sellers = _r.get("_sellers_top10", [])
+                if _sellers:
+                    st.subheader("🔻 Top 10 Sellers")
+                    _df_s = pd.DataFrame(_sellers)
+                    if "value" in _df_s.columns:
+                        _df_s["value_B"] = _df_s["value"] / 1e9
+                    _cols_s = [c for c in ["rank", "code", "name", "kind", "lots", "value_B", "average_price"] if c in _df_s.columns]
+                    st.dataframe(_df_s[_cols_s], width="stretch", hide_index=True)
+
+                with st.expander("🔍 Detail semua field"):
+                    _scalars = {k: v for k, v in _r.items() if not k.startswith("_")}
+                    render_all(_scalars, include_nan=False)
+
+        with _tabs[5]:
+            _r = compute_fzn_bandar_detect(_tk_fzn)
+            if _r.get("_error"):
+                st.warning(f"⚠️ {_r['_error']}")
+            else:
+                _sym = _r.get("FZN.BANDAR.symbol", _tk_fzn)
+                _signal = str(_r.get("FZN.BANDAR.signal", "")).upper()
+                _phase = _r.get("FZN.BANDAR.phase", "")
+                _from = _r.get("FZN.BANDAR.date_from", "?")
+                _to = _r.get("FZN.BANDAR.date_to", "?")
+                _color = "🟢" if _signal == "ACCUMULATION" else ("🔴" if _signal == "DISTRIBUTION" else "⚪")
+                st.subheader(f"{_color} {_signal} — {_sym} · {_phase}")
+                st.caption(f"Periode: {_from} s/d {_to}")
+
+                _c1, _c2, _c3, _c4 = st.columns(4)
+                _net_pct = _r.get("FZN.BANDAR.net_pct") or 0
+                _net_val = _r.get("FZN.BANDAR.net_value") or 0
+                _c1.metric("Net %", f"{_net_pct:+.2f}%", delta_color="normal" if _net_pct > 0 else "inverse")
+                _c2.metric("Net Value", f"Rp {_net_val/1e9:+.1f}B")
+                _c3.metric("Foreign Net %", f"{(_r.get('FZN.BANDAR.foreign_net_pct') or 0):+.2f}%")
+                _c4.metric("Bandar Avg", f"Rp {(_r.get('FZN.BANDAR.bandar_average') or 0):,.0f}")
+
+                _c5, _c6, _c7, _c8 = st.columns(4)
+                _c5.metric("Price", f"Rp {(_r.get('FZN.BANDAR.price') or 0):,.0f}")
+                _c6.metric("Price Chg", f"{(_r.get('FZN.BANDAR.price_change_pct') or 0):+.2f}%")
+                _c7.metric("Bandar Gain", f"{(_r.get('FZN.BANDAR.bandar_gain_pct') or 0):+.2f}%")
+                _c8.metric("Total Value", f"Rp {(_r.get('FZN.BANDAR.total_value') or 0)/1e12:.2f}T")
+
+                _tiers = _r.get("_tiers", [])
+                if _tiers:
+                    st.subheader("📊 Tiers (Top 1/3/5/10)")
+                    _df_t = pd.DataFrame(_tiers)
+                    if "net_value" in _df_t.columns:
+                        _df_t["net_B"] = _df_t["net_value"] / 1e9
+                    _cols_t = [c for c in ["top", "net_B", "net_pct", "buy_share_pct", "sell_share_pct", "signal"] if c in _df_t.columns]
+                    st.dataframe(_df_t[_cols_t], width="stretch", hide_index=True)
+
+                _col_b, _col_s = st.columns(2)
+                with _col_b:
+                    _buyers = _r.get("_buyers", [])
+                    if _buyers:
+                        st.subheader("🏆 Top 5 Buyers")
+                        _df_b = pd.DataFrame(_buyers)
+                        if "value" in _df_b.columns:
+                            _df_b["value_B"] = _df_b["value"] / 1e9
+                        _cols_b = [c for c in ["code", "name", "value_B", "average_price"] if c in _df_b.columns]
+                        st.dataframe(_df_b[_cols_b], width="stretch", hide_index=True)
+                with _col_s:
+                    _sellers = _r.get("_sellers", [])
+                    if _sellers:
+                        st.subheader("🔻 Top 5 Sellers")
+                        _df_s = pd.DataFrame(_sellers)
+                        if "value" in _df_s.columns:
+                            _df_s["value_B"] = _df_s["value"] / 1e9
+                        _cols_s = [c for c in ["code", "name", "value_B", "average_price"] if c in _df_s.columns]
+                        st.dataframe(_df_s[_cols_s], width="stretch", hide_index=True)
+
+                _reasons = _r.get("_reasons", [])
+                if _reasons:
+                    st.subheader("💡 Alasan (dari Stockbit)")
+                    for _reason in _reasons:
+                        st.markdown(f"- {_reason}")
+
+                with st.expander("🔍 Detail semua field"):
+                    _scalars = {k: v for k, v in _r.items() if not k.startswith("_")}
+                    render_all(_scalars, include_nan=False)
+
+except ImportError as _e:
+    st.warning(f"Module ext_fzn_idx belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error fzn0x/idx: {_e}")
+
+
+# ==================== TULIP-RS FULL (Rust-based TA, ~70 indicators) ====================
+try:
+    from utils.analyzer.ext_tulip import compute_tulip_full
+    _tk_tulip = st.session_state.get("ev3_last_tk", "")
+    if _tk_tulip:
+        st.divider()
+        st.header("🌷 Tulip-RS — Rust-based Technical Indicators")
+        st.caption(
+            "95 indicators + candlestick patterns dari tulip-rs (Rust). "
+            "Jauh lebih cepat dari pandas_ta Python untuk batch analisis."
+        )
+        _r = compute_tulip_full(f"{_tk_tulip}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_errors"):
+                with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                    for e in _r["_errors"]:
+                        st.text(e)
+except ImportError as _e:
+    st.warning(f"tulip_rs belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error tulip_rs: {_e}")
+
+
+# ==================== CROSS-VALIDATION (6 libraries) ====================
+try:
+    from utils.analyzer.cross_validate import build_cross_validation
+    _tk_xv = st.session_state.get("ev3_last_tk", "")
+    if _tk_xv:
+        st.divider()
+        st.header("🔬 Cross-Validation — 6 Library Consensus")
+        st.caption(
+            "Bandingkan nilai RSI, MACD, SMA, EMA, ATR, ADX dari 6 library: "
+            "pandas_ta, pine_ta, numta, tulip-rs, quantjourney, talipp. "
+            "Status: ✅ semua library setuju (<2% dev), ⚠️ 2-5% (beda definisi), ❌ >5% (curiga bug)"
+        )
+        _xv = build_cross_validation(f"{_tk_xv}.JK")
+        _src = _xv.get("sources_available", [])
+        if not _src:
+            st.warning("⚠️ Tidak ada library TA yang tersedia")
+        else:
+            st.info(f"📚 Library aktif: {', '.join(_src)}")
+            _df_xv = pd.DataFrame(_xv.get("rows", []))
+            if not _df_xv.empty:
+                st.dataframe(_df_xv, width="stretch", hide_index=True)
+                # Legend
+                st.caption(
+                    "**Consensus** = rata-rata semua library · "
+                    "**Max_Dev_%** = deviasi maksimum dari consensus · "
+                    "**Agree** = berapa library dalam 2% dari consensus"
+                )
+except ImportError as _e:
+    st.warning(f"Module cross_validate belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error cross-validation: {_e}")
+
+
+# ==================== BANDAR SCREEN — Multi-Ticker Scanner ====================
+try:
+    from utils.analyzer.bandar_screen import compute_bandar_screen, PRESETS, PERIODS, TOPS
+    st.divider()
+    st.header("🎯 Bandar Screen — Multi-Ticker Scanner")
+    st.caption(
+        "Scan 100 saham top IDX untuk cari yang sedang diakumulasi atau didistribusi bandar. "
+        "Data dari Stockbit session (bisa 100+ broker per sisi). "
+        "Cocok untuk cari kandidat sebelum analisis mendalam."
+    )
+
+    _bs_c1, _bs_c2, _bs_c3, _bs_c4 = st.columns([3, 1, 1, 1])
+    _preset = _bs_c1.selectbox(
+        "Preset",
+        options=list(PRESETS.keys()),
+        format_func=lambda x: f"{x} — {PRESETS[x]}",
+        key="bs_preset"
+    )
+    _period = _bs_c2.selectbox("Periode", options=PERIODS, index=1, key="bs_period")
+    _top = _bs_c3.selectbox("Top N", options=TOPS, index=2, key="bs_top")
+    _limit = _bs_c4.number_input("Limit", min_value=5, max_value=50, value=20, step=5, key="bs_limit")
+
+    if st.button("🚀 Scan", type="primary", key="bs_run", width="stretch"):
+        with st.spinner(f"Scanning 100 saham dengan preset {_preset}..."):
+            _bs = compute_bandar_screen(preset=_preset, period=_period, top=_top, limit=int(_limit))
+
+        if _bs.get("_error"):
+            st.error(f"⚠️ {_bs['_error']}")
+        elif _bs.get("_warning"):
+            st.warning(f"⚠️ {_bs['_warning']}")
+        else:
+            _s = _bs.get("summary", {})
+            st.success(
+                f"✅ Ditemukan **{_s.get('count', 0)}** saham · "
+                f"preset `{_s.get('preset')}` · periode `{_s.get('period')}` · "
+                f"top {_s.get('top')} · {_s.get('fetched_at', '')}"
+            )
+
+            _df_bs = pd.DataFrame(_bs.get("rows", []))
+            if not _df_bs.empty:
+                st.dataframe(_df_bs, width="stretch", hide_index=True)
+                st.caption(
+                    "**net_value_B** = net value dalam miliar rupiah · "
+                    "**net_pct** = net % dari total value traded · "
+                    "**fpct** = foreign net % · "
+                    "**gain_pct** = harga vs rata-rata top buyer · "
+                    "**phase** = quiet_accumulation / quiet_distribution / dll"
+                )
+                # Klik satu baris untuk analisis lanjut
+                _sel = st.selectbox(
+                    "Pilih saham untuk analisis lanjut:",
+                    options=[""] + [r["symbol"] for r in _bs.get("rows", [])],
+                    key="bs_select"
+                )
+                if _sel:
+                    st.session_state["ev3_last_tk"] = _sel
+                    st.info(f"✅ Saham **{_sel}** diset sebagai ticker utama — scroll ke atas untuk analisis lengkap")
+except ImportError as _e:
+    st.warning(f"Module bandar_screen belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error bandar screen: {_e}")
+
+
+# ==================== WICKRA (Rust, 498 indicators) ====================
+try:
+    from utils.analyzer.ext_wickra import compute_wickra
+    _tk_wick = st.session_state.get("ev3_last_tk", "")
+    if _tk_wick:
+        st.divider()
+        st.header("⚡ Wickra — Rust-backed TA (498 indicators)")
+        st.caption(
+            "Streaming-first library dengan 498 indikator: harmonic patterns, "
+            "market profile, Renko/Kagi/P&F, Ehlers DSP cycles, dll. "
+            "Zero dependencies — install hanya `pip install wickra`."
+        )
+        _r = compute_wickra(f"{_tk_wick}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_errors"):
+                with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                    for e in _r["_errors"]:
+                        st.text(e)
+except ImportError as _e:
+    st.warning(f"wickra belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error wickra: {_e}")
+
+
+# ==================== MARKET PROFILE (Volume Profile) ====================
+try:
+    from utils.analyzer.ext_marketprofile import compute_marketprofile
+    _tk_mp = st.session_state.get("ev3_last_tk", "")
+    if _tk_mp:
+        st.divider()
+        st.header("📊 Volume Profile — POC, Value Area, HVN/LVN")
+        st.caption(
+            "Volume Profile menunjukkan harga dengan volume tertinggi (POC), "
+            "area 70% volume (VAH/VAL), dan node volume tinggi/rendah."
+        )
+        _r = compute_marketprofile(f"{_tk_mp}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=False)
+except ImportError as _e:
+    st.warning(f"marketprofile belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error marketprofile: {_e}")
+
+# ==================== ZEON-TA (Ehlers Cycle + OHLC Volatility) ====================
+try:
+    from utils.analyzer.ext_zeonta import compute_zeonta
+    _tk_zeon = st.session_state.get("ev3_last_tk", "")
+    if _tk_zeon:
+        st.divider()
+        st.header("🌀 Zeon-TA — Ehlers Cycle & OHLC Volatility")
+        st.caption(
+            "145 indikator termasuk Ehlers Cycle Filters (Hilbert Transform, Dominant Cycle) "
+            "dan OHLC volatility estimators (Parkinson, Garman-Klass, Rogers-Satchell)."
+        )
+        _r = compute_zeonta(f"{_tk_zeon}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_errors"):
+                with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                    for e in _r["_errors"]:
+                        st.text(e)
+except ImportError as _e:
+    st.warning(f"zeon-ta belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error zeon-ta: {_e}")
+
+
+# ==================== FINKIT (Rust, Ehlers Cycle + Patterns) ====================
+try:
+    from utils.analyzer.ext_finkit import compute_finkit
+    _tk_finkit = st.session_state.get("ev3_last_tk", "")
+    if _tk_finkit:
+        st.divider()
+        st.header("🧬 Finkit — Rust Quant Engine (Ehlers Cycle + Patterns)")
+        st.caption(
+            "150+ batch indicators, 98 streaming, 60+ candlestick, 15+ chart patterns. "
+            "Termasuk Ehlers Cycle Filters: Decycler, SuperSmoother, RoofingFilter, CyberCycle."
+        )
+        _r = compute_finkit(f"{_tk_finkit}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_errors"):
+                with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                    for e in _r["_errors"]:
+                        st.text(e)
+except ImportError as _e:
+    st.warning(f"finkit belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error finkit: {_e}")
+
+
+# ==================== KAND (Rust, Apache 2.0) ====================
+try:
+    from utils.analyzer.ext_kand import compute_kand
+    _tk_kand = st.session_state.get("ev3_last_tk", "")
+    if _tk_kand:
+        st.divider()
+        st.header("🔧 Kand — Rust Technical Analysis (Apache 2.0)")
+        st.caption(
+            "Rust-backed TA library dengan precompiled wheels. "
+            "pip install kand — no compilation, no dependencies."
+        )
+        _r = compute_kand(f"{_tk_kand}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_errors"):
+                with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                    for e in _r["_errors"]:
+                        st.text(e)
+except ImportError as _e:
+    st.warning(f"kand belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error kand: {_e}")
+
+
+# ==================== HAZE-LIBRARY (215+ + pola harmonik) ====================
+try:
+    from utils.analyzer.ext_haze import compute_haze
+    _tk_haze = st.session_state.get("ev3_last_tk", "")
+    if _tk_haze:
+        st.divider()
+        st.header("🌫️ Haze-Library — 215+ indikator + Pola Harmonik")
+        st.caption(
+            "Rust backend, 215+ indikator, deteksi pola harmonik (Gartley, Butterfly, Bat, Crab, Shark, Cypher)."
+        )
+        _r = compute_haze(f"{_tk_haze}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_errors"):
+                with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                    for e in _r["_errors"]: st.text(e)
+except ImportError as _e:
+    st.warning(f"haze belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error haze: {_e}")
+
+
+# ==================== PY-CANDLEKIT (Pola Candlestick Nison) ====================
+try:
+    from utils.analyzer.ext_candlekit import compute_candlekit
+    _tk_ck = st.session_state.get("ev3_last_tk", "")
+    if _tk_ck:
+        st.divider()
+        st.header("🕯️ Py-Candlekit — Pola Candlestick (Nison)")
+        st.caption(
+            "Deteksi pola candlestick berdasarkan buku Steve Nison. Zero dependency, pandas-friendly."
+        )
+        _r = compute_candlekit(f"{_tk_ck}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=False)
+except ImportError as _e:
+    st.warning(f"py_candlekit belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error candlekit: {_e}")
