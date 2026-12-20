@@ -1,20 +1,55 @@
-"""numta — pure Python TA alternative + streaming API.
-
-numta adalah TA-Lib alternative yang tidak butuh C library.
-Juga punya streaming API (StreamingSMA, StreamingRSI, dll) untuk update per-bar.
-
-Dipakai dari: pages/100_All_In_One_Analyzer.py
-"""
+"""numta — pure Python TA library via pandas .ta accessor."""
 import pandas as pd
 import numpy as np
 import streamlit as st
 
+# Accessor methods yang kita call: (method, kwargs, label)
+NUMTA_CALLS = [
+    ("sma", {"length": 20}, "SMA_20"),
+    ("sma", {"length": 50}, "SMA_50"),
+    ("ema", {"length": 20}, "EMA_20"),
+    ("ema", {"length": 50}, "EMA_50"),
+    ("rsi", {"length": 14}, "RSI_14"),
+    ("rsi", {"length": 21}, "RSI_21"),
+    ("macd", {}, "MACD"),
+    ("atr", {"length": 14}, "ATR_14"),
+    ("adx", {"length": 14}, "ADX_14"),
+    ("bbands", {"length": 20}, "BBANDS"),
+    ("stoch", {}, "STOCH"),
+    ("cci", {"length": 14}, "CCI_14"),
+    ("mfi", {"length": 14}, "MFI_14"),
+    ("roc", {"length": 10}, "ROC_10"),
+    ("obv", {}, "OBV"),
+    ("willr", {"length": 14}, "WILLR_14"),
+]
+
+
+def _safe_last(arr):
+    try:
+        if arr is None:
+            return None
+        if isinstance(arr, (list, tuple)):
+            arr = arr[-1] if arr else None
+            if arr is None:
+                return None
+        if hasattr(arr, "iloc"):
+            v = arr.iloc[-1]
+        elif hasattr(arr, "__len__") and len(arr) > 0:
+            v = arr[-1]
+        else:
+            v = arr
+        if v is None or (isinstance(v, float) and np.isnan(v)):
+            return None
+        return float(v)
+    except Exception:
+        return None
+
 
 @st.cache_data(ttl=600, show_spinner=False)
 def compute_numta(tk):
-    """Hitung indikator via numta. Pure Python, no C dependencies."""
+    """Hitung indikator numta via pandas .ta accessor."""
     try:
-        import numta
+        import numta  # noqa: F401 — regs .ta accessor
     except ImportError:
         return {"_error": "pip install numta"}
 
@@ -24,75 +59,39 @@ def compute_numta(tk):
         return {"_error": f"Data kurang: {tk}"}
 
     results = {}
-    errors = []
+    skipped = 0
 
-    close = df["Close"].astype(float).to_numpy()
-    high = df["High"].astype(float).to_numpy()
-    low = df["Low"].astype(float).to_numpy()
-    volume = df["Volume"].astype(float).to_numpy()
-
-    def _last(arr):
+    for method, kwargs, label in NUMTA_CALLS:
         try:
-            if isinstance(arr, tuple):
-                return [_last(x) for x in arr]
-            if hasattr(arr, "iloc"):
-                v = arr.iloc[-1]
-            elif hasattr(arr, "__len__") and len(arr) > 0:
-                v = arr[-1]
-            else:
-                v = arr
-            return None if pd.isna(v) else float(v)
-        except Exception:
-            return None
+            fn = getattr(df.ta, method, None)
+            if fn is None:
+                skipped += 1
+                continue
+            res = fn(**kwargs) if kwargs else fn()
+            if res is None:
+                skipped += 1
+                continue
 
-    funcs = [
-        ("NUMTA.SMA_20", lambda: numta.sma(close, timeperiod=20)),
-        ("NUMTA.SMA_50", lambda: numta.sma(close, timeperiod=50)),
-        ("NUMTA.SMA_200", lambda: numta.sma(close, timeperiod=200)),
-        ("NUMTA.EMA_20", lambda: numta.ema(close, timeperiod=20)),
-        ("NUMTA.EMA_50", lambda: numta.ema(close, timeperiod=50)),
-        ("NUMTA.WMA_20", lambda: numta.wma(close, timeperiod=20)),
-        ("NUMTA.RSI_14", lambda: numta.rsi(close, timeperiod=14)),
-        ("NUMTA.MACD", lambda: numta.macd(close, fastperiod=12, slowperiod=26, signalperiod=9)),
-        ("NUMTA.ATR_14", lambda: numta.atr(high, low, close, timeperiod=14)),
-        ("NUMTA.ADX_14", lambda: numta.adx(high, low, close, timeperiod=14)),
-        ("NUMTA.BBANDS", lambda: numta.bbands(close, timeperiod=20, nbdevup=2, nbdevdn=2)),
-        ("NUMTA.STOCH", lambda: numta.stoch(high, low, close, fastk_period=14, slowk_period=3, slowd_period=3)),
-        ("NUMTA.CCI_14", lambda: numta.cci(high, low, close, timeperiod=14)),
-        ("NUMTA.MFI_14", lambda: numta.mfi(high, low, close, volume, timeperiod=14)),
-        ("NUMTA.ROC_10", lambda: numta.roc(close, timeperiod=10)),
-        ("NUMTA.OBV", lambda: numta.obv(close, volume)),
-        ("NUMTA.WILLR_14", lambda: numta.willr(high, low, close, timeperiod=14)),
-        ("NUMTA.ADOSC", lambda: numta.adosc(high, low, close, volume)),
-        ("NUMTA.AROON", lambda: numta.aroon(high, low, timeperiod=14)),
-    ]
-
-    for name, fn in funcs:
-        try:
-            res = fn()
-            if isinstance(res, tuple):
-                for i, r in enumerate(res):
-                    results[f"{name}.{i}"] = _last(r)
+            # Multi-output (tuple/DataFrame)
+            if isinstance(res, pd.DataFrame):
+                for col in res.columns:
+                    v = _safe_last(res[col])
+                    if v is not None:
+                        results[f"NUMTA.{label}.{col}"] = v
+            elif isinstance(res, tuple):
+                for i, item in enumerate(res):
+                    v = _safe_last(item)
+                    if v is not None:
+                        results[f"NUMTA.{label}.{i}"] = v
             else:
-                results[name] = _last(res)
+                v = _safe_last(res)
+                if v is not None:
+                    results[f"NUMTA.{label}"] = v
         except Exception as e:
-            errors.append(f"{name}: {str(e)[:60]}")
+            skipped += 1
 
-    # Streaming API — sanity check untuk bar terakhir
-    try:
-        from numta.streaming import StreamingSMA, StreamingRSI
-        sma_s = StreamingSMA(20)
-        rsi_s = StreamingRSI(14)
-        for p in close:
-            sma_s.update(p)
-            rsi_s.update(p)
-        results["NUMTA.Streaming_SMA_20"] = float(sma_s.value) if sma_s.value else None
-        results["NUMTA.Streaming_RSI_14"] = float(rsi_s.value) if rsi_s.value else None
-    except Exception as e:
-        errors.append(f"Streaming: {str(e)[:60]}")
-
-    if errors:
-        results["_errors"] = errors[:20]
+    if skipped > 0:
+        results["_skipped"] = skipped
     results["_count"] = len([k for k in results if not k.startswith("_")])
     results["_source"] = f"numta — {tk}"
     return results

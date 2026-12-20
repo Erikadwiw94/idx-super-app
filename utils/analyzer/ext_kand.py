@@ -85,6 +85,7 @@ def compute_kand(tk):
         res = None
         for inputs in [
             (close,),
+            (close, volume),
             (high, low, close),
             (high, low, close, volume),
         ]:

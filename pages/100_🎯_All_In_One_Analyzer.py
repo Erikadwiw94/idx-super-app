@@ -5671,7 +5671,7 @@ except Exception as _e:
     st.error(f"Error kand: {_e}")
 
 
-# ==================== HAZE-LIBRARY (215+ + pola harmonik) ====================
+# HAZE_DISABLED — # ==================== HAZE-LIBRARY (215+ + pola harmonik) ====================
 try:
     # from utils.analyzer.ext_haze import compute_haze  # DISABLED — import name salah
     _tk_haze = st.session_state.get("ev3_last_tk", "")
@@ -5695,7 +5695,7 @@ except Exception as _e:
     st.error(f"Error haze: {_e}")
 
 
-# ==================== PY-CANDLEKIT (Pola Candlestick Nison) ====================
+# CANDLEKIT_DISABLED — # ==================== PY-CANDLEKIT (Pola Candlestick Nison) ====================
 try:
     from utils.analyzer.ext_candlekit import compute_candlekit
     _tk_ck = st.session_state.get("ev3_last_tk", "")

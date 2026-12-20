@@ -55,10 +55,6 @@ FINKIT_CALLS = [
     ("ad", (), "AD"),
     ("adosc", (3, 10), "ADOSC"),
     # --- Cycle / Ehlers ---
-    ("decycler", (20,), "DECYCLER_20"),
-    ("supersmoother", (10,), "SUPERSMOOTHER_10"),
-    ("roofingfilter", (10, 48), "ROOFINGFILTER"),
-    ("cybercycle", (), "CYBERCYCLE"),
 ]
 
 
@@ -105,6 +101,7 @@ def compute_finkit(tk):
     high = df["High"].astype(float).to_numpy()
     low = df["Low"].astype(float).to_numpy()
     volume = df["Volume"].astype(float).to_numpy()
+    open_ = df["Open"].astype(float).to_numpy() if "Open" in df.columns else close
 
     results = {}
     errors = []
@@ -118,8 +115,12 @@ def compute_finkit(tk):
         res = None
         for inputs in [
             (close,),
+            (high, low),
             (high, low, close),
             (high, low, close, volume),
+            (close, volume),
+            (open_, high, low, close),
+            (open_, high, low, close, volume),
         ]:
             try:
                 if args:
