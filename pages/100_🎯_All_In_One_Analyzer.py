@@ -4066,15 +4066,20 @@ screener_total = len(screener)
 # ===== TOTAL SCORE =====
 scores = compute_total_score(ta_all, fund_ext, bandar, sentiment, stat_risk, screener, last)
 
-m = st.columns(7)
+m = st.columns(7)  # UI_SCORES_V2
 m[0].metric("💰 Harga", f"Rp {last:,.0f}", f"{chg:+.2f}%")
 m[1].metric("🎯 TOTAL SKOR", f"{scores['total']}/100",
             help="Weighted: Teknikal 35% · Fundamental 30% · Bandar 15% · Sentiment 10% · Screener 10%")
-m[2].metric("📊 TA", f"{ta_count}")
-m[3].metric("🕯️ CDL", f"{cdl_count}")
-m[4].metric("🎯 Screener", f"{screener_pass}/{screener_total}")
-m[5].metric("💰 Fund", f"{fund_count}")
-m[6].metric("🕵️ Bandar", f"{bandar_count}")
+m[2].metric("📊 TA", f"{ta_count}",
+            help="Jumlah indikator teknikal yang dihitung")
+m[3].metric("🕯️ CDL", f"{cdl_count}",
+            help="Jumlah candlestick patterns yang dideteksi")
+m[4].metric("🎯 Screener", f"{screener_pass}/{screener_total}",
+            help="Item screener lolos / total")
+m[5].metric("💰 Fund", f"{scores['fundamental']}/100",
+            help=f"Skor fundamental (0-100). Berdasarkan {fund_count} indikator fundamental.")
+m[6].metric("🕵️ Bandar", f"{scores['bandar']}/100",
+            help=f"Skor bandar (0-100). Berdasarkan {bandar_count} indikator bandar.")
 
 # Progress + status label
 _sv = scores["total"]
@@ -5668,7 +5673,7 @@ except Exception as _e:
 
 # ==================== HAZE-LIBRARY (215+ + pola harmonik) ====================
 try:
-    from utils.analyzer.ext_haze import compute_haze
+    # from utils.analyzer.ext_haze import compute_haze  # DISABLED — import name salah
     _tk_haze = st.session_state.get("ev3_last_tk", "")
     if _tk_haze:
         st.divider()
