@@ -6175,3 +6175,63 @@ except ImportError as _e:
     st.warning(f"Market screener module belum ada: {_e}")
 except Exception as _e:
     st.error(f"Error market screener: {_e}")
+
+
+# ==================== WATCHLIST MANAGER ====================
+try:
+    from utils.watchlist import (
+        add_ticker, remove_ticker, list_watchlist, get_tickers
+    )
+    st.divider()
+    st.header("⭐ Watchlist — Saham Favorit")
+    st.caption(
+        "Simpan saham favorit. Klik baris untuk set ticker aktif, lalu scroll ke atas "
+        "untuk analisis lengkap. Data tersimpan di SQLite (persist antar sesi)."
+    )
+
+    _wl_c1, _wl_c2 = st.columns([1, 3])
+
+    with _wl_c1:
+        _wl_new_tk = st.text_input("Tambah ticker (misal: BBCA)", key="wl_new_tk")
+        _wl_name = st.text_input("Nama (opsional)", key="wl_name")
+        if st.button("➕ Tambah", key="wl_add_btn", width="stretch"):
+            if _wl_new_tk.strip():
+                _ok, _msg = add_ticker(_wl_new_tk, _wl_name)
+                if _ok:
+                    st.success(_msg)
+                    st.rerun()
+                else:
+                    st.error(_msg)
+            else:
+                st.warning("Ticker kosong")
+
+    with _wl_c2:
+        _wl_list = list_watchlist()
+        if _wl_list:
+            _wl_df = pd.DataFrame(_wl_list)
+            st.dataframe(
+                _wl_df[["ticker", "name", "note", "target_price", "stop_loss"]],
+                width="stretch", hide_index=True
+            )
+
+            _wl_sel = st.selectbox(
+                "Klik untuk analisis / hapus:",
+                options=[""] + [w["ticker"] for w in _wl_list],
+                key="wl_sel"
+            )
+            if _wl_sel:
+                _wl_b1, _wl_b2 = st.columns(2)
+                if _wl_b1.button(f"📊 Set sebagai ticker aktif ({_wl_sel})", key="wl_set", width="stretch"):
+                    st.session_state["ev3_last_tk"] = _wl_sel
+                    st.success(f"✅ Ticker aktif: {_wl_sel} — scroll ke atas untuk analisis")
+                    st.rerun()
+                if _wl_b2.button(f"🗑️ Hapus {_wl_sel} dari watchlist", key="wl_del", width="stretch"):
+                    _ok, _msg = remove_ticker(_wl_sel)
+                    st.info(_msg)
+                    st.rerun()
+        else:
+            st.info("📭 Watchlist kosong — tambah ticker untuk mulai")
+except ImportError as _e:
+    st.warning(f"Watchlist module belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error watchlist: {_e}")
