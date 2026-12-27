@@ -1,47 +1,22 @@
-"""haze-library — 215+ indikator Rust-backed + deteksi pola harmonik."""
+"""haze-library — 用 import haze_library as haze，函数是 py_* 前缀"""
 import numpy as np
-import pandas as pd
 import streamlit as st
-import haze
+import haze_library as haze
 
-# Daftar indikator haze yang akan dipanggil (sesuaikan nama fungsi jika perlu)
-HAZE_CALLS = [
-    ("rsi", (14,), "RSI_14"),
-    ("macd", (12, 26, 9), "MACD"),
-    ("atr", (14,), "ATR_14"),
-    ("bollinger_bands", (20, 2), "BBANDS"),
-    ("sma", (20,), "SMA_20"),
-    ("ema", (20,), "EMA_20"),
-    ("adx", (14,), "ADX_14"),
-    ("stoch", (14, 3, 3), "STOCH"),
-    ("cci", (14,), "CCI_14"),
-    ("mfi", (14,), "MFI_14"),
-    ("obv", (), "OBV"),
-]
 
-def _safe_last(arr):
+def _last(arr):
     try:
-        if arr is None: return None
+        if arr is None:
+            return None
         if isinstance(arr, (list, tuple)):
             arr = arr[-1] if arr else None
-            if arr is None: return None
-        if hasattr(arr, "__len__") and len(arr) > 0:
-            v = arr[-1]
-            if v is None or (isinstance(v, float) and np.isnan(v)): return None
-            return float(v)
-        return float(arr) if arr is not None else None
+            if arr is None:
+                return None
+        v = arr[-1] if hasattr(arr, "__len__") and len(arr) > 0 else arr
+        return None if v is None or (isinstance(v, float) and np.isnan(v)) else float(v)
     except Exception:
         return None
 
-def _parse(res):
-    if res is None: return None
-    if isinstance(res, (tuple, list)):
-        out = {}
-        for i, item in enumerate(res):
-            v = _safe_last(item)
-            if v is not None: out[f".{i}"] = v
-        return out if out else None
-    return _safe_last(res)
 
 @st.cache_data(ttl=600, show_spinner=False)
 def compute_haze(tk):
@@ -50,58 +25,57 @@ def compute_haze(tk):
     if df is None or df.empty or len(df) < 30:
         return {"_error": f"Data kurang: {tk}"}
 
-    close = df["Close"].astype(float).to_numpy()
-    high = df["High"].astype(float).to_numpy()
-    low = df["Low"].astype(float).to_numpy()
-    volume = df["Volume"].astype(float).to_numpy()
+    close = df["Close"].astype(float).tolist()
+    high = df["High"].astype(float).tolist()
+    low = df["Low"].astype(float).tolist()
+    volume = df["Volume"].astype(float).tolist()
 
-    results = {}
-    errors = []
+    results, skipped = {}, 0
+    calls = [
+        ("py_sma", lambda: haze.py_sma(close, period=20), "SMA_20", False),
+        ("py_sma", lambda: haze.py_sma(close, period=50), "SMA_50", False),
+        ("py_ema", lambda: haze.py_ema(close, period=20), "EMA_20", False),
+        ("py_ema", lambda: haze.py_ema(close, period=50), "EMA_50", False),
+        ("py_rsi", lambda: haze.py_rsi(close, period=14), "RSI_14", False),
+        ("py_rsi", lambda: haze.py_rsi(close, period=21), "RSI_21", False),
+        ("py_macd", lambda: haze.py_macd(close, fast=12, slow=26, signal=9), "MACD", True),
+        ("py_atr", lambda: haze.py_atr(high, low, close, period=14), "ATR_14", False),
+        ("py_adx", lambda: haze.py_adx(high, low, close, period=14), "ADX_14", False),
+        ("py_bollinger_bands", lambda: haze.py_bollinger_bands(close, period=20, std_dev=2.0), "BBANDS", True),
+        ("py_obv", lambda: haze.py_obv(close, volume), "OBV", False),
+        ("py_mfi", lambda: haze.py_mfi(high, low, close, volume, period=14), "MFI_14", False),
+        ("py_supertrend", lambda: haze.py_supertrend(high, low, close, period=10, multiplier=3.0), "SUPERTREND", True),
+        ("py_harmonics", lambda: haze.py_harmonics(high, low, close), "HARMONICS", True),
+    ]
+    for _, fn, label, multi in calls:
+        try:
+            res = fn()
+            if multi and isinstance(res, (tuple, list)):
+                for i, item in enumerate(res):
+                    v = _last(item)
+                    if v is not None:
+                        results[f"HAZE.{label}.{i}"] = v
+            else:
+                v = _last(res)
+                if v is not None:
+                    results[f"HAZE.{label}"] = v
+        except Exception:
+            skipped += 1
 
-    # Panggil indikator standar
-    for fname, args, label in HAZE_CALLS:
-        fn = getattr(haze, fname, None) or getattr(haze, f"py_{fname}", None)
-        if fn is None:
-            errors.append(f"{fname}: tidak ada")
-            continue
-        res = None
-        for inputs in [(close,), (high, low, close), (high, low, close, volume)]:
-            try:
-                res = fn(*inputs, *args) if args else fn(*inputs)
-                break
-            except Exception:
-                continue
-        if res is None:
-            errors.append(f"{fname}: semua signature gagal")
-            continue
-        parsed = _parse(res)
-        if parsed is None:
-            errors.append(f"{fname}: output kosong")
-            continue
-        if isinstance(parsed, dict):
-            for k, v in parsed.items():
-                results[f"HAZE.{label}{k}"] = v
-        else:
-            results[f"HAZE.{label}"] = parsed
+    try:
+        pats = haze.py_harmonics_patterns(high, low, left_bars=5, right_bars=5, include_forming=True)
+        if pats:
+            results["HAZE.HARMONIC_Count"] = len(pats)
+            for i, p in enumerate(pats[:5]):
+                results[f"HAZE.HARMONIC.{i}.type"] = str(getattr(p, "pattern_type_zh", "?"))
+                results[f"HAZE.HARMONIC.{i}.state"] = str(getattr(p, "state", "?"))
+                prob = getattr(p, "completion_probability", None)
+                if prob is not None:
+                    results[f"HAZE.HARMONIC.{i}.prob"] = float(prob)
+    except Exception:
+        pass
 
-    # Deteksi pola harmonik — cari fungsi yang tersedia
-    harmonic_funcs = [x for x in dir(haze) if "harmonic" in x.lower() or "pattern" in x.lower()]
-    if harmonic_funcs:
-        for hf in harmonic_funcs[:3]:  # batasi 3 fungsi
-            try:
-                fn = getattr(haze, hf)
-                # Coba panggil dengan OHLC
-                try:
-                    res = fn(df)
-                except Exception:
-                    res = fn(high, low, close)
-                if res is not None:
-                    results[f"HAZE.HARMONIC.{hf}"] = str(res)[:200]
-            except Exception as e:
-                errors.append(f"{hf}: {str(e)[:50]}")
-
-    if errors:
-        results["_errors"] = errors[:20]
+    if skipped: results["_skipped"] = skipped
     results["_count"] = len([k for k in results if not k.startswith("_")])
     results["_source"] = f"haze-library — {tk}"
     return results

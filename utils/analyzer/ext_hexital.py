@@ -30,10 +30,10 @@ HEXITAL_CALLS = [
     ("OBV", OBV, None),
     ("ROC_12", ROC, 12),
     ("TRIX_15", TRIX, 15),
-    ("SUPERTREND", None),
+    ("Supertrend", None),
     ("VWAP", VWAP, None),
     ("PSAR", PSAR, None),
-    ("DONCHIAN", 20),
+    ("Donchian", 20),
     ("KELTNER", KELTNER, 20),
 ]
 

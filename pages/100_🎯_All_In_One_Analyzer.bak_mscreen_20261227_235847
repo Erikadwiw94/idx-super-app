@@ -4066,15 +4066,20 @@ screener_total = len(screener)
 # ===== TOTAL SCORE =====
 scores = compute_total_score(ta_all, fund_ext, bandar, sentiment, stat_risk, screener, last)
 
-m = st.columns(7)
+m = st.columns(7)  # UI_SCORES_V2
 m[0].metric("💰 Harga", f"Rp {last:,.0f}", f"{chg:+.2f}%")
 m[1].metric("🎯 TOTAL SKOR", f"{scores['total']}/100",
             help="Weighted: Teknikal 35% · Fundamental 30% · Bandar 15% · Sentiment 10% · Screener 10%")
-m[2].metric("📊 TA", f"{ta_count}")
-m[3].metric("🕯️ CDL", f"{cdl_count}")
-m[4].metric("🎯 Screener", f"{screener_pass}/{screener_total}")
-m[5].metric("💰 Fund", f"{fund_count}")
-m[6].metric("🕵️ Bandar", f"{bandar_count}")
+m[2].metric("📊 TA", f"{ta_count}",
+            help="Jumlah indikator teknikal yang dihitung")
+m[3].metric("🕯️ CDL", f"{cdl_count}",
+            help="Jumlah candlestick patterns yang dideteksi")
+m[4].metric("🎯 Screener", f"{screener_pass}/{screener_total}",
+            help="Item screener lolos / total")
+m[5].metric("💰 Fund", f"{scores['fundamental']}/100",
+            help=f"Skor fundamental (0-100). Berdasarkan {fund_count} indikator fundamental.")
+m[6].metric("🕵️ Bandar", f"{scores['bandar']}/100",
+            help=f"Skor bandar (0-100). Berdasarkan {bandar_count} indikator bandar.")
 
 # Progress + status label
 _sv = scores["total"]
@@ -5164,7 +5169,7 @@ except Exception as _e:
 try:
     from utils.analyzer.ext_numta import compute_numta
     from utils.analyzer.ext_quantjourney import compute_quantjourney
-    from utils.analyzer.ext_tulip import compute_tulip_indicators
+    from utils.analyzer.ext_tulip import compute_tulip_full
     from utils.analyzer.ext_pyindicators import compute_pyindicators
     from utils.analyzer.ext_talipp import compute_talipp
 
@@ -5206,7 +5211,7 @@ try:
                             st.text(e)
 
         with _tabs[2]:
-            _r = compute_tulip_indicators(f"{_tk_all}.JK")
+            _r = compute_tulip_full(f"{_tk_all}.JK")
             if _r.get("_error"):
                 st.warning(f"⚠️ {_r['_error']}")
             else:
@@ -5612,3 +5617,483 @@ except ImportError as _e:
     st.warning(f"zeon-ta belum terinstal: {_e}")
 except Exception as _e:
     st.error(f"Error zeon-ta: {_e}")
+
+
+# ==================== FINKIT (Rust, Ehlers Cycle + Patterns) ====================
+try:
+    from utils.analyzer.ext_finkit import compute_finkit
+    _tk_finkit = st.session_state.get("ev3_last_tk", "")
+    if _tk_finkit:
+        st.divider()
+        st.header("🧬 Finkit — Rust Quant Engine (Ehlers Cycle + Patterns)")
+        st.caption(
+            "150+ batch indicators, 98 streaming, 60+ candlestick, 15+ chart patterns. "
+            "Termasuk Ehlers Cycle Filters: Decycler, SuperSmoother, RoofingFilter, CyberCycle."
+        )
+        _r = compute_finkit(f"{_tk_finkit}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_errors"):
+                with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                    for e in _r["_errors"]:
+                        st.text(e)
+except ImportError as _e:
+    st.warning(f"finkit belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error finkit: {_e}")
+
+
+# ==================== KAND (Rust, Apache 2.0) ====================
+try:
+    from utils.analyzer.ext_kand import compute_kand
+    _tk_kand = st.session_state.get("ev3_last_tk", "")
+    if _tk_kand:
+        st.divider()
+        st.header("🔧 Kand — Rust Technical Analysis (Apache 2.0)")
+        st.caption(
+            "Rust-backed TA library dengan precompiled wheels. "
+            "pip install kand — no compilation, no dependencies."
+        )
+        _r = compute_kand(f"{_tk_kand}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_errors"):
+                with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                    for e in _r["_errors"]:
+                        st.text(e)
+except ImportError as _e:
+    st.warning(f"kand belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error kand: {_e}")
+
+
+# HAZE_DISABLED — # ==================== HAZE-LIBRARY (215+ + pola harmonik) ====================
+try:
+    # from utils.analyzer.ext_haze import compute_haze  # DISABLED — import name salah
+    _tk_haze = st.session_state.get("ev3_last_tk", "")
+    if _tk_haze:
+        st.divider()
+        st.header("🌫️ Haze-Library — 215+ indikator + Pola Harmonik")
+        st.caption(
+            "Rust backend, 215+ indikator, deteksi pola harmonik (Gartley, Butterfly, Bat, Crab, Shark, Cypher)."
+        )
+        _r = compute_haze(f"{_tk_haze}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_errors"):
+                with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                    for e in _r["_errors"]: st.text(e)
+except ImportError as _e:
+    st.warning(f"haze belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error haze: {_e}")
+
+
+# CANDLEKIT_DISABLED — # ==================== PY-CANDLEKIT (Pola Candlestick Nison) ====================
+try:
+    from utils.analyzer.ext_candlekit import compute_candlekit
+    _tk_ck = st.session_state.get("ev3_last_tk", "")
+    if _tk_ck:
+        st.divider()
+        st.header("🕯️ Py-Candlekit — Pola Candlestick (Nison)")
+        st.caption(
+            "Deteksi pola candlestick berdasarkan buku Steve Nison. Zero dependency, pandas-friendly."
+        )
+        _r = compute_candlekit(f"{_tk_ck}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=False)
+except ImportError as _e:
+    st.warning(f"py_candlekit belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error candlekit: {_e}")
+
+
+# ==================== HEXITAL (Incremental, Zero-Dependency) ====================
+try:
+    from utils.analyzer.ext_hexital import compute_hexital
+    _tk_hex = st.session_state.get("ev3_last_tk", "")
+    if _tk_hex:
+        st.divider()
+        st.header("📊 Hexital — Incremental TA (Zero-Dependency)")
+        st.caption(
+            "Incremental: append a candle, get the new reading — O(1) per bar. "
+            "Zero runtime dependencies (no pandas/numpy required). "
+            "Cocok untuk streaming dan backtest bar-by-bar."
+        )
+        _r = compute_hexital(f"{_tk_hex}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_errors"):
+                with st.expander(f"⚠️ {len(_r['_errors'])} error"):
+                    for e in _r["_errors"]:
+                        st.text(e)
+except ImportError as _e:
+    st.warning(f"hexital belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error hexital: {_e}")
+
+
+# ==================== TECHKIT (153 indikator, TA-Lib parity) ====================
+try:
+    from utils.analyzer.ext_techkit import compute_techkit
+    _tk_tk = st.session_state.get("ev3_last_tk", "")
+    if _tk_tk:
+        st.divider()
+        st.header("🧰 TechKit — 153 Indikator (TA-Lib Parity)")
+        st.caption(
+            "153 indikator dengan cakupan penuh TA-Lib. "
+            "Mendukung Chain() untuk komposisi seperti Chain([RSI(14), EMA(9)])."
+        )
+        _r = compute_techkit(f"{_tk_tk}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_skipped"):
+                st.caption(f"ℹ️ {_r['_skipped']} indikator dilewati (signature tidak cocok)")
+except ImportError as _e:
+    st.warning(f"techkit belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error techkit: {_e}")
+
+
+# ==================== TECANA (90+ indicators + 160+ signals) ====================
+try:
+    from utils.analyzer.ext_tecana import compute_tecana
+    _tk_tec = st.session_state.get("ev3_last_tk", "")
+    if _tk_tec:
+        st.divider()
+        st.header("🔮 Tecana — 90+ Indikator + 160+ Sinyal Trading")
+        st.caption(
+            "Pure numpy/pandas, tanpa TA-Lib. Sinyal momentum/zone/trend "
+            "dikembalikan sebagai int8: -1 (buy), 0 (neutral), +1 (sell)."
+        )
+        _r = compute_tecana(f"{_tk_tec}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_skipped"):
+                st.caption(f"ℹ️ {_r['_skipped']} indikator dilewati")
+except ImportError as _e:
+    st.warning(f"tecana belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error tecana: {_e}")
+
+# ==================== INDIKATOR (Numba + type-safe) ====================
+try:
+    from utils.analyzer.ext_indikator import compute_indikator
+    _tk_ind = st.session_state.get("ev3_last_tk", "")
+    if _tk_ind:
+        st.divider()
+        st.header("🛡️ Indikator — Numba + Type-Safe")
+        st.caption(
+            "Numba JIT-compiled, runtime data validation (datawarden), "
+            "configurable via nonfig. Setiap output adalah IndicatorResult "
+            "yang bisa dikonversi ke pandas."
+        )
+        _r = compute_indikator(f"{_tk_ind}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_skipped"):
+                st.caption(f"ℹ️ {_r['_skipped']} indikator dilewati")
+except ImportError as _e:
+    st.warning(f"indikator belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error indikator: {_e}")
+
+# ==================== SORTEFI-TA (124 indicators + patterns) ====================
+try:
+    from utils.analyzer.ext_sortefi import compute_sortefi
+    _tk_sf = st.session_state.get("ev3_last_tk", "")
+    if _tk_sf:
+        st.divider()
+        st.header("📐 Sortefi-TA — 124 Indikator + K-line Patterns")
+        st.caption(
+            "Pure numpy/pandas, fungsi calc_* mengembalikan dict array. "
+            "Termasuk calc_hurst, calc_vpci, calc_renko, dan 61 K-line patterns."
+        )
+        _r = compute_sortefi(f"{_tk_sf}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_skipped"):
+                st.caption(f"ℹ️ {_r['_skipped']} indikator dilewati")
+except ImportError as _e:
+    st.warning(f"sortefi-ta belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error sortefi-ta: {_e}")
+
+
+# ==================== CENTAUR (50+ indicators, Rust-backed) ====================
+try:
+    from utils.analyzer.ext_centaur import compute_centaur
+    _tk_ct = st.session_state.get("ev3_last_tk", "")
+    if _tk_ct:
+        st.divider()
+        st.header("🏹 Centaur-TI — 50+ Indikator (Rust-backed)")
+        st.caption(
+            "50+ fully configurable indicators, powered by Rust. "
+            "Termasuk McGinley Dynamic, Ulcer Index, Volatility System, "
+            "Ichimoku Cloud, Keltner Channels, Donchian Channels, dan banyak lagi."
+        )
+        _r = compute_centaur(f"{_tk_ct}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_skipped"):
+                st.caption(f"ℹ️ {_r['_skipped']} indikator dilewati (signature tidak cocok)")
+except ImportError as _e:
+    st.warning(f"centaur belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error centaur: {_e}")
+
+
+# ==================== PYITA (28 indicators, Numba JIT) ====================
+try:
+    from utils.analyzer.ext_pyita import compute_pyita
+    _tk_pyita = st.session_state.get("ev3_last_tk", "")
+    if _tk_pyita:
+        st.divider()
+        st.header("🐍 Pyita — 28 Indikator (Numba JIT)")
+        st.caption(
+            "Pure Python + NumPy + Numba JIT compilation. "
+            "API sederhana: quotes = ta.Quotes(df); sma = ta.sma(quotes, period=20). "
+            "Mendukung NumPy array, pandas DataFrame, dan CCXT."
+        )
+        _r = compute_pyita(f"{_tk_pyita}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_skipped"):
+                st.caption(f"ℹ️ {_r['_skipped']} indikator dilewati")
+except ImportError as _e:
+    st.warning(f"pyita belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error pyita: {_e}")
+
+# ==================== WAEL-LIB (30+ indicators + LSTM utils) ====================
+try:
+    from utils.analyzer.ext_wael import compute_wael
+    _tk_wael = st.session_state.get("ev3_last_tk", "")
+    if _tk_wael:
+        st.divider()
+        st.header("🧬 Wael-Lib — 30+ Indikator + Data Utilities")
+        st.caption(
+            "Termasuk outlier handling (IQR), price range categorization, "
+            "dan SequenceCreator untuk LSTM/GRU sequences. "
+            "Cocok untuk persiapan data sebelum ML."
+        )
+        _r = compute_wael(f"{_tk_wael}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_skipped"):
+                st.caption(f"ℹ️ {_r['_skipped']} indikator dilewati")
+except ImportError as _e:
+    st.warning(f"wael-lib belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error wael-lib: {_e}")
+
+# ==================== STOCK-INDICATORS (Skender, mature) ====================
+try:
+    from utils.analyzer.ext_stockindicators import compute_stockindicators
+    _tk_sk = st.session_state.get("ev3_last_tk", "")
+    if _tk_sk:
+        st.divider()
+        st.header("📊 Stock-Indicators — Skender's Mature Library")
+        st.caption(
+            "Official Python port of Skender's Stock Indicators. "
+            "Wide coverage of standard indicators (SMA, RSI, MACD, Bollinger, PSAR, etc.). "
+            "API: indicators.get_sma(quotes, 20) → Quote list."
+        )
+        _r = compute_stockindicators(f"{_tk_sk}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_skipped"):
+                st.caption(f"ℹ️ {_r['_skipped']} indikator dilewati")
+except ImportError as _e:
+    st.warning(f"stock-indicators belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error stock-indicators: {_e}")
+
+
+# ==================== TRADINGVIEW-INDICATORS (与 TradingView 数值对齐) ====================
+try:
+    from utils.analyzer.ext_tradingview import compute_tradingview
+    _tk_tv = st.session_state.get("ev3_last_tk", "")
+    if _tk_tv:
+        st.divider()
+        st.header("📺 TradingView-Indicators — Nilai Selaras TradingView")
+        st.caption(
+            "Nilai indikator dihitung agar cocok dengan standar platform TradingView. "
+            "Cocok untuk cross-validasi: bandingkan hasil RSI/MACD/BB dari library lain "
+            "dengan section ini sebagai acuan."
+        )
+        _r = compute_tradingview(f"{_tk_tv}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_skipped"):
+                st.caption(f"ℹ️ {_r['_skipped']} indikator dilewati (signature tidak cocok)")
+except ImportError as _e:
+    st.warning(f"tradingview-indicators belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error tradingview-indicators: {_e}")
+
+
+# ==================== TA-BOX (150+ indikator, pure Python TA-Lib) ====================
+try:
+    from utils.analyzer.ext_tabox import compute_tabox
+    _tk_tb = st.session_state.get("ev3_last_tk", "")
+    if _tk_tb:
+        st.divider()
+        st.header("📦 TA-Box — 150+ Indikator (Pure Python TA-Lib)")
+        st.caption(
+            "Implementasi TA-Lib murni Python dengan akselerasi Cython. "
+            "API identik TA-Lib: ta.EMA(close, timeperiod=14). "
+            "Tidak perlu install TA-Lib C library."
+        )
+        _r = compute_tabox(f"{_tk_tb}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_skipped"):
+                st.caption(f"ℹ️ {_r['_skipped']} indikator dilewati")
+except ImportError as _e:
+    st.warning(f"TA-Box belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error TA-Box: {_e}")
+
+# ==================== PORTFOLIO-LIB (129 indicators + risk) ====================
+try:
+    from utils.analyzer.ext_portfoliolib import compute_portfoliolib
+    _tk_pl = st.session_state.get("ev3_last_tk", "")
+    if _tk_pl:
+        st.divider()
+        st.header("💼 Portfolio-Lib — 129 Indikator + Analisis Risiko")
+        st.caption(
+            "129 indikator teknikal + metrik risiko (VaR, CVaR, Sharpe, drawdown) "
+            "+ alat analisis portofolio. API: TechnicalIndicators.sma(prices, 5)."
+        )
+        _r = compute_portfoliolib(f"{_tk_pl}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+            if _r.get("_skipped"):
+                st.caption(f"ℹ️ {_r['_skipped']} indikator dilewati")
+except ImportError as _e:
+    st.warning(f"portfolio-lib belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error portfolio-lib: {_e}")
+
+
+# ==================== OPTION PRICING (Black-Scholes via stochastic-engine) ====================
+try:
+    from utils.analyzer.ext_options import compute_options
+    _tk_opt = st.session_state.get("ev3_last_tk", "")
+    if _tk_opt:
+        st.divider()
+        st.header("🎯 Opsi Teoretis — Black-Scholes (Greeks)")
+        st.caption(
+            "Harga opsi teoretis dan Greeks (Delta, Gamma, Vega, Theta) berdasarkan "
+            "harga spot, volatilitas historis (annualized), dan asumsi risk-free 5%. "
+            "Gunakan untuk memahami ekspektasi pasar terhadap volatilitas."
+        )
+        _r = compute_options(f"{_tk_opt}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=False)
+except ImportError as _e:
+    st.warning(f"stochastic-engine belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error stochastic-engine: {_e}")
+
+# ==================== PRO VOLUME PROFILE (Volume Profile + TPO) ====================
+try:
+    from utils.analyzer.ext_provolume import compute_provolume
+    _tk_pvp = st.session_state.get("ev3_last_tk", "")
+    if _tk_pvp:
+        st.divider()
+        st.header("📊 Pro Volume Profile — POC/VAH/VAL + TPO")
+        st.caption(
+            "Volume Profile dan Market Profile (TPO) dari OHLCV. "
+            "Mendukung 5 model distribusi volume dalam candle. "
+            "POC = harga dengan volume tertinggi, VAH/VAL = area 70% volume."
+        )
+        _r = compute_provolume(f"{_tk_pvp}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=False)
+except ImportError as _e:
+    st.warning(f"pro-volume-profile belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error pro-volume-profile: {_e}")
+
+
+# ==================== PYVOLR (Option Pricing, Rust Core) ====================
+try:
+    from utils.analyzer.ext_pyvolr import compute_pyvolr
+    _tk_pv = st.session_state.get("ev3_last_tk", "")
+    if _tk_pv:
+        st.divider()
+        st.header("🎯 Opsi Teoretis — pyvolr (Black-Scholes-Merton)")
+        st.caption(
+            "Harga opsi teoretis dan Greeks (Delta, Gamma, Vega, Theta) menggunakan "
+            "pyvolr (Rust core). Volatilitas diestimasi dari return historis (annualized)."
+        )
+        _r = compute_pyvolr(f"{_tk_pv}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=False)
+except ImportError as _e:
+    st.warning(f"pyvolr belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error pyvolr: {_e}")
+
+# ==================== MARKETPROFILE (Volume Profile + TPO) ====================
+try:
+    from utils.analyzer.ext_marketprofile_tpo import compute_marketprofile_tpo
+    _tk_mp = st.session_state.get("ev3_last_tk", "")
+    if _tk_mp:
+        st.divider()
+        st.header("📊 Market Profile — Volume Profile + TPO")
+        st.caption(
+            "Volume Profile (POC/VAH/VAL) dan Time Price Opportunity (TPO) "
+            "menggunakan library marketprofile (py-market-profile)."
+        )
+        _r = compute_marketprofile_tpo(f"{_tk_mp}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=False)
+except ImportError as _e:
+    st.warning(f"marketprofile belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error marketprofile: {_e}")
+
+# [Section tradetropy dihapus — tradetropy tidak tersedia di PyPI]

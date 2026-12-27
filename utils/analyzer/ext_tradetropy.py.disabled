@@ -1,0 +1,46 @@
+"""Order flow & microstructure tools via tradetropy (ta module only)."""
+import numpy as np
+import streamlit as st
+from tradetropy.ta import SMA, EMA, RSI, MACD, BBANDS, ATR, ADX, CCI, MFI, ROC
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def compute_tradetropy(tk):
+    from utils.analyzer.ext_pineta import fetch_prices_simple
+    df = fetch_prices_simple(tk)
+    if df is None or df.empty or len(df) < 30:
+        return {"_error": f"Data kurang: {tk}"}
+
+    close = df["Close"].astype(float).to_numpy()
+    high = df["High"].astype(float).to_numpy()
+    low = df["Low"].astype(float).to_numpy()
+    volume = df["Volume"].astype(float).to_numpy()
+
+    results = {}
+    skipped = 0
+
+    def _try(label, fn):
+        nonlocal skipped
+        try:
+            val = fn()
+            if val is not None and len(val) > 0 and not np.isnan(val[-1]):
+                results[f"TRADETROPY.{label}"] = float(val[-1])
+            else:
+                skipped += 1
+        except Exception:
+            skipped += 1
+
+    _try("SMA_20", lambda: SMA(close, 20).compute(close) if hasattr(SMA(close, 20), "compute") else SMA(close, 20))
+    _try("EMA_20", lambda: EMA(close, 20))
+    _try("RSI_14", lambda: RSI(close, 14))
+    _try("ATR_14", lambda: ATR(high, low, close, 14))
+    _try("ADX_14", lambda: ADX(high, low, close, 14))
+    _try("CCI_14", lambda: CCI(high, low, close, 14))
+    _try("MFI_14", lambda: MFI(high, low, close, volume, 14))
+    _try("ROC_10", lambda: ROC(close, 10))
+
+    if skipped:
+        results["_skipped"] = skipped
+    results["_count"] = len([k for k in results if not k.startswith("_")])
+    results["_source"] = f"tradetropy (ta module) — {tk}"
+    return results

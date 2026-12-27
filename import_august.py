@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bulk import file CSV Agustus ke uploaded_prices."""
 import glob
+import re
 import os
 import pandas as pd
 import sys
@@ -33,6 +34,18 @@ for i, f in enumerate(files, 1):
         
         clean = normalize(raw, default_ticker="")
         clean["source_file"] = os.path.basename(f)
+        # FILENAME_DATE_OVERRIDE: filename berisi ISO date yang reliable
+        # Pattern: stock_data_2026-08-28.csv → 2026-08-28
+        _fname = os.path.basename(f)
+        _m = re.match(r"stock_data_(\d{4}-\d{2}-\d{2})\.csv", _fname)
+        if _m:
+            _iso_date = _m.group(1)
+            if "date" in clean.columns:
+                _orig_date = str(clean["date"].iloc[0]) if len(clean) > 0 else "?"
+                if _orig_date != _iso_date:
+                    print(f"   ⚠️  date column mismatch: {_orig_date} → override ke {_iso_date}")
+            clean["date"] = _iso_date
+        # else: leave as-is
         all_dfs.append(clean)
         print(f"✅ [{i}/{len(files)}] {os.path.basename(f)}: {len(clean)} baris")
     except Exception as e:
