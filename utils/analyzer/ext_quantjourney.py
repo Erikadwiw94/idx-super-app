@@ -95,7 +95,8 @@ def compute_quantjourney(tk):
 
     # Normalize kolom untuk qj (harus Title Case)
     df_qj = df.copy()
-    df_qj.columns = [str(c).capitalize() for c in df_qj.columns]
+    # quantjourney_ti expects lowercase snake_case columns
+    df_qj.columns = [str(c).strip().lower().replace(" ", "_") for c in df_qj.columns]
 
     ti = TechnicalIndicators(warmup=False)
     results = {}

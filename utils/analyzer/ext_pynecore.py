@@ -53,6 +53,11 @@ def compute_pynecore_indicators(tk):
         pointvalue=1.0,
         timezone="Asia/Jakarta",
         volumetype="base",
+        # Tambahan untuk PyneCore 6.18+ — required fields
+        mincontract=1,
+        opening_hours="0930-1600",
+        session_starts="0930",
+        session_ends="1600",
     )
 
     results = {}

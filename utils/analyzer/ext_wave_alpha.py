@@ -14,18 +14,35 @@ def compute_wave_alpha(tk):
     """Run wave-alpha analyze for a ticker. Return parsed wave counts."""
     tk_upper = tk.replace(".JK", "").upper()
 
-    # Try CLI command (with uv or directly)
-    try:
-        # coba via python module
-        r = subprocess.run(
-            ["python3", "-m", "wave_alpha", "analyze", tk_upper, "--llm-mode", "disabled"],
-            capture_output=True, text=True, timeout=60
-        )
-        output = r.stdout or r.stderr
-    except FileNotFoundError:
-        return {"_error": "wave-alpha CLI tidak ditemukan"}
-    except subprocess.TimeoutExpired:
-        return {"_error": "wave-alpha timeout (60s)"}
+    # Try multiple CLI invocations — wave-alpha entry point variations
+    output = None
+    last_error = None
+    attempts = [
+        # 1. Direct CLI command (installed via pip entry point)
+        ["wave-alpha", "analyze", tk_upper],
+        ["wavealpha", "analyze", tk_upper],
+        # 2. Python -m with cli module
+        ["python3", "-m", "wave_alpha.cli", "analyze", tk_upper],
+        # 3. Python -m with different paths
+        ["python3", "-c", "from wave_alpha.cli import app; app()", "analyze", tk_upper],
+    ]
+
+    for cmd in attempts:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if r.returncode == 0 and r.stdout.strip():
+                output = r.stdout
+                break
+            last_error = r.stderr or r.stdout
+        except FileNotFoundError:
+            last_error = f"command not found: {cmd[0]}"
+            continue
+        except subprocess.TimeoutExpired:
+            last_error = "timeout"
+            continue
+
+    if output is None:
+        return {"_error": f"wave-alpha CLI tidak bisa dijalankan (last: {str(last_error)[:100]})"}
 
     # Try to parse JSON output
     results = {"WA.Ticker": tk_upper}

@@ -6687,6 +6687,7 @@ except Exception as _e:
     st.error(f"Error quantqbit-patterns: {_e}")
 
 
+# PYNECORE_DISABLED — API exploration needed
 # ==================== PYNECORE (Pine Script Runtime) ====================
 try:
     from utils.analyzer.ext_pynecore import compute_pynecore_indicators
@@ -6729,3 +6730,112 @@ except ImportError as _e:
     st.warning(f"wave-alpha belum terinstal: {_e}")
 except Exception as _e:
     st.error(f"Error wave-alpha: {_e}")
+
+
+# ==================== ALL LIBRARIES COMBINED — ALL_LIBRARIES_COMBINED ====================
+try:
+    st.divider()
+    st.header("🗂️ Semua Indikator — Gabungan Semua Library")
+    st.caption(
+        "Tabel lengkap semua indikator dari 15+ library yang terinstall. "
+        "Tidak ada yang di-disable. Total ~500-1000+ indikator."
+    )
+
+    _tk_allind = st.session_state.get("ev3_last_tk", "")
+    if _tk_allind:
+        if st.button("🚀 Hitung Semua Indikator", key="allind_run", width="stretch"):
+            with st.spinner("Menghitung semua indikator dari semua library (bisa 30-60 detik)..."):
+                _all_modules = [
+                    ("Pine TA", "utils.analyzer.ext_pineta", "compute_pine_ta"),
+                    ("numta", "utils.analyzer.ext_numta", "compute_numta"),
+                    ("Tulip-RS", "utils.analyzer.ext_tulip", "compute_tulip_full"),
+                    ("Wickra", "utils.analyzer.ext_wickra", "compute_wickra"),
+                    ("Finkit", "utils.analyzer.ext_finkit", "compute_finkit"),
+                    ("Kand", "utils.analyzer.ext_kand", "compute_kand"),
+                    ("TechKit", "utils.analyzer.ext_techkit", "compute_techkit"),
+                    ("Tecana", "utils.analyzer.ext_tecana", "compute_tecana"),
+                    ("Pyita", "utils.analyzer.ext_pyita", "compute_pyita"),
+                    ("Wael-Lib", "utils.analyzer.ext_wael", "compute_wael"),
+                    ("TradingView", "utils.analyzer.ext_tradingview", "compute_tradingview"),
+                    ("Portfolio-Lib", "utils.analyzer.ext_portfoliolib", "compute_portfoliolib"),
+                    ("Black-Scholes", "utils.analyzer.ext_pyvolr", "compute_pyvolr"),
+                    ("Market Profile TPO", "utils.analyzer.ext_marketprofile_tpo", "compute_marketprofile_tpo"),
+                    ("Chart Patterns Pro", "utils.analyzer.ext_quantqbit", "compute_quantqbit_patterns"),
+                ]
+
+                _all_rows = []
+                _tk_jk = _tk_allind + ".JK"
+
+                for _label, _mod_path, _fn_name in _all_modules:
+                    try:
+                        _mod = __import__(_mod_path, fromlist=[_fn_name])
+                        _fn = getattr(_mod, _fn_name)
+                        _result = _fn(_tk_jk)
+
+                        if isinstance(_result, dict):
+                            if _result.get("_error"):
+                                _all_rows.append({
+                                    "Library": _label,
+                                    "Indicator": "(section error)",
+                                    "Value": _result["_error"][:60],
+                                    "Status": "❌"
+                                })
+                                continue
+                            for _k, _v in _result.items():
+                                if _k.startswith("_"):
+                                    continue
+                                _val_str = str(_v)[:50] if _v is not None else "None"
+                                _status = "✅" if _v is not None else "⚠️"
+                                _all_rows.append({
+                                    "Library": _label,
+                                    "Indicator": _k,
+                                    "Value": _val_str,
+                                    "Status": _status
+                                })
+                    except Exception as _e:
+                        _all_rows.append({
+                            "Library": _label,
+                            "Indicator": "(section error)",
+                            "Value": str(_e)[:60],
+                            "Status": "❌"
+                        })
+
+                if _all_rows:
+                    _df_all = pd.DataFrame(_all_rows)
+                    _total = len(_df_all)
+                    _valid = len(_df_all[_df_all["Status"] == "✅"])
+                    _nan = len(_df_all[_df_all["Status"] == "⚠️"])
+                    _err = len(_df_all[_df_all["Status"] == "❌"])
+
+                    _c1, _c2, _c3, _c4 = st.columns(4)
+                    _c1.metric("Total Indicators", _total)
+                    _c2.metric("✅ Valid", _valid)
+                    _c3.metric("⚠️ NaN", _nan)
+                    _c4.metric("❌ Error", _err)
+
+                    # Filter per library
+                    _lib_choice = st.multiselect(
+                        "Filter per library:",
+                        options=_df_all["Library"].unique().tolist(),
+                        default=_df_all["Library"].unique().tolist(),
+                        key="allind_filter"
+                    )
+                    _df_filtered = _df_all[_df_all["Library"].isin(_lib_choice)]
+                    st.dataframe(_df_filtered, width="stretch", hide_index=True, height=600)
+
+                    # Export CSV
+                    st.download_button(
+                        label="⬇️ Download CSV",
+                        data=_df_filtered.to_csv(index=False).encode("utf-8"),
+                        file_name=f"all_indicators_{_tk_allind}.csv",
+                        mime="text/csv",
+                        key="allind_dl"
+                    )
+                else:
+                    st.warning("Tidak ada indikator yang berhasil dihitung")
+        else:
+            st.info("👆 Klik tombol di atas untuk menghitung semua indikator dari semua library")
+    else:
+        st.info("Masukkan ticker di atas dulu")
+except Exception as _e:
+    st.error(f"Error ALL_LIBRARIES_COMBINED: {_e}")
