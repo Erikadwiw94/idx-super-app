@@ -5961,29 +5961,7 @@ except Exception as _e:
     st.error(f"Error tradingview-indicators: {_e}")
 
 
-# ==================== TA-BOX (150+ indikator, pure Python TA-Lib) ====================
-try:
-    from utils.analyzer.ext_tabox import compute_tabox
-    _tk_tb = st.session_state.get("ev3_last_tk", "")
-    if _tk_tb:
-        st.divider()
-        st.header("📦 TA-Box — 150+ Indikator (Pure Python TA-Lib)")
-        st.caption(
-            "Implementasi TA-Lib murni Python dengan akselerasi Cython. "
-            "API identik TA-Lib: ta.EMA(close, timeperiod=14). "
-            "Tidak perlu install TA-Lib C library."
-        )
-        _r = compute_tabox(f"{_tk_tb}.JK")
-        if _r.get("_error"):
-            st.warning(f"⚠️ {_r['_error']}")
-        else:
-            render_all(_r, include_nan=True)
-            if _r.get("_skipped"):
-                st.caption(f"ℹ️ {_r['_skipped']} indikator dilewati")
-except ImportError as _e:
-    st.warning(f"TA-Box belum terinstal: {_e}")
-except Exception as _e:
-    st.error(f"Error TA-Box: {_e}")
+# [Section TA-BOX disabled — PyPI package TA-Box 0.0.1a1.dev5 broken (Cython build fail)]
 
 # ==================== PORTFOLIO-LIB (129 indicators + risk) ====================
 try:
@@ -6546,3 +6524,208 @@ except ImportError as _e:
     st.warning(f"Watchlist scoring module belum ada: {_e}")
 except Exception as _e:
     st.error(f"Error watchlist scoring: {_e}")
+
+
+# ==================== MULTI-TICKER SEASONALITY SCANNER ====================
+try:
+    from utils.analyzer.multi_seasonality import (
+        compute_multi_seasonality, get_available_tickers, current_month_info
+    )
+    import pandas as _pd
+
+    st.divider()
+    st.header("📅 Multi-Ticker Seasonality — Saham yang Bulannya Lagi Bagus")
+    st.caption(
+        "Scan semua saham di DB. Filter: current month avg return > threshold. "
+        "Rank by avg return. Cocok untuk cari kandidat berdasarkan pola musiman. "
+        "⚠️ Scanning 950 saham bisa 5-15 menit — mulai dari Top 50 dulu."
+    )
+
+    _cm_info = current_month_info()
+    st.info(f"📅 Bulan ini: **{_cm_info['month_name']} {_cm_info['year']}** — "
+            f"kita cari saham yang historisnya positif di bulan ini.")
+
+    _msc1, _msc2, _msc3, _msc4 = st.columns(4)
+    _msc_scope = _msc1.selectbox(
+        "Scope scan",
+        options=["Top 50 (fast)", "Top 200 (medium)", "All 950 (lambat)"],
+        index=0,
+        key="msc_scope"
+    )
+    _msc_top_n = _msc2.number_input("Top N results", min_value=5, max_value=100,
+                                     value=20, step=5, key="msc_top_n")
+    _msc_min_ret = _msc3.number_input("Min avg return %", value=0.0,
+                                       step=0.5, format="%.1f", key="msc_min_ret")
+    _msc_run = _msc4.button("🚀 Scan", type="primary", key="msc_run", width="stretch")
+
+    if _msc_run:
+        _all_tickers = get_available_tickers(min_rows=200)
+        if _msc_scope == "Top 50 (fast)":
+            _to_scan = _all_tickers[:50]
+        elif _msc_scope == "Top 200 (medium)":
+            _to_scan = _all_tickers[:200]
+        else:
+            _to_scan = _all_tickers
+
+        st.info(f"Scanning {len(_to_scan)} ticker... (bisa 5-15 menit untuk 200+)")
+
+        with st.spinner(f"Scanning {len(_to_scan)} ticker untuk seasonality bulan ini..."):
+            _msc_r = compute_multi_seasonality(
+                _to_scan, top_n=int(_msc_top_n), min_avg_return=float(_msc_min_ret)
+            )
+
+        if _msc_r.get("_error"):
+            st.error(f"⚠️ {_msc_r['_error']}")
+        else:
+            _s = _msc_r["_summary"]
+            _sc1, _sc2, _sc3, _sc4 = st.columns(4)
+            _sc1.metric("Total Scanned", _s["total_scanned"])
+            _sc2.metric("Valid", _s["valid"])
+            _sc3.metric("Passed Filter", _s["passed_filter"])
+            _sc4.metric("Showing", _s["showing"])
+
+            if _msc_r["_rows"]:
+                st.success(f"✅ Ditemukan **{_s['passed_filter']}** saham dengan seasonality positif bulan ini")
+                _msc_df = _pd.DataFrame(_msc_r["_rows"])
+                _msc_df_display = _msc_df[[
+                    "ticker", "current_month", "current_ret", "current_wr",
+                    "best_month", "best_ret", "years_of_data"
+                ]].copy()
+                _msc_df_display.columns = [
+                    "Ticker", "Bulan Ini", "Avg Return %", "Win Rate %",
+                    "Best Month", "Best Return %", "N Tahun"
+                ]
+                st.dataframe(_msc_df_display, width="stretch", hide_index=True)
+
+                # Klik untuk analisis
+                _msc_sel = st.selectbox(
+                    "Klik untuk analisis mendalam:",
+                    options=[""] + [r["ticker"] for r in _msc_r["_rows"]],
+                    key="msc_sel"
+                )
+                if _msc_sel:
+                    st.session_state["ev3_last_tk"] = _msc_sel
+                    st.info(f"✅ **{_msc_sel}** diset sebagai ticker aktif — scroll ke atas")
+            else:
+                st.warning(f"Tidak ada saham dengan avg return > {_msc_min_ret}%. Coba turunkan threshold.")
+except ImportError as _e:
+    st.warning(f"Multi-Seasonality module belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error multi-seasonality: {_e}")
+
+
+# ==================== PDF MONTHLY REPORT ====================
+try:
+    from utils.monthly_report import generate_monthly_report
+
+    st.divider()
+    st.header("📄 Monthly Report — Export PDF")
+    st.caption(
+        "Generate PDF report berisi: Portfolio summary + Holdings + Alerts + "
+        "Watchlist top 5 + Market context. Berguna untuk arsip atau sharing."
+    )
+
+    _rep_c1, _rep_c2 = st.columns([3, 1])
+    _rep_c1.info(
+        "📋 **Report contents**:\n"
+        "- 💼 Portfolio holdings + P/L (dengan perbandingan IHSG)\n"
+        "- 🔔 Alert status (yang triggered hari ini)\n"
+        "- 🏆 Watchlist top 5 (by composite score)\n"
+        "- 🌐 Market context (IHSG, breadth, turnover)\n"
+        "- ⚠️ Disclaimer"
+    )
+
+    if _rep_c2.button("📄 Generate PDF", type="primary", key="rep_gen", width="stretch"):
+        with st.spinner("Generating PDF report..."):
+            _rep_bytes = generate_monthly_report()
+
+        if _rep_bytes and len(_rep_bytes) > 1000:
+            _rep_fname = f"IDX_Report_{datetime.now().strftime('%Y%m%d_%H%M')}.pdf"
+            st.success(f"✅ PDF generated: {len(_rep_bytes):,} bytes")
+            st.download_button(
+                label=f"⬇️ Download {_rep_fname}",
+                data=_rep_bytes,
+                file_name=_rep_fname,
+                mime="application/pdf",
+                key="rep_dl",
+                width="stretch",
+            )
+        else:
+            st.error("❌ PDF generation gagal atau terlalu kecil")
+
+except ImportError as _e:
+    st.warning(f"Monthly Report module belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error monthly report: {_e}")
+
+
+# ==================== QUANTQBIT-PATTERNS (47 Chart Patterns) ====================
+try:
+    from utils.analyzer.ext_quantqbit import compute_quantqbit_patterns
+    _tk_qq = st.session_state.get("ev3_last_tk", "")
+    if _tk_qq:
+        st.divider()
+        st.header("📐 Chart Patterns Pro — 47 Patterns + Harmonic + Structure")
+        st.caption(
+            "Deteksi 47 chart patterns (triangle, wedge, flag, H&S, cup & handle, dll) "
+            "dengan geometry points + 8 harmonic patterns + market structure (BOS, trendline, S/R). "
+            "Ini melengkapi compute_chart_patterns yang hanya hardcoded 7-8 pola."
+        )
+        _r = compute_quantqbit_patterns(f"{_tk_qq}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            _c1, _c2, _c3 = st.columns(3)
+            _c1.metric("Chart Patterns", _r.get("QQ.Chart_Patterns_Count", 0))
+            _c2.metric("Candle Patterns", _r.get("QQ.Candle_Patterns_Count", 0))
+            _c3.metric("Harmonic Patterns", _r.get("QQ.Harmonic_Count", 0))
+
+            render_all(_r, include_nan=False)
+except ImportError as _e:
+    st.warning(f"quantqbit-patterns belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error quantqbit-patterns: {_e}")
+
+
+# ==================== PYNECORE (Pine Script Runtime) ====================
+try:
+    from utils.analyzer.ext_pynecore import compute_pynecore_indicators
+    _tk_pyne = st.session_state.get("ev3_last_tk", "")
+    if _tk_pyne:
+        st.divider()
+        st.header("🐍 PyneCore — Pine Script Runtime")
+        st.caption(
+            "Menjalankan Pine Script asli dari TradingView (dengan @pyne marker) "
+            "via ScriptRunner. Ini melengkapi pine_ta (26 indikator hardcoded) — "
+            "PyneCore bisa jalan script Pine Script penuh dari komunitas."
+        )
+        _r = compute_pynecore_indicators(f"{_tk_pyne}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=True)
+except ImportError as _e:
+    st.warning(f"pynecore belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error PyneCore: {_e}")
+
+# ==================== WAVE-ALPHA (Elliott Wave) ====================
+try:
+    from utils.analyzer.ext_wave_alpha import compute_wave_alpha
+    _tk_wa = st.session_state.get("ev3_last_tk", "")
+    if _tk_wa:
+        st.divider()
+        st.header("🌊 Wave-Alpha — Elliott Wave Analysis")
+        st.caption(
+            "Analisis Elliott Wave dengan 6 template (impulse, zigzag, flat, expanded_flat, "
+            "contracting_triangle, ending_diagonal). Memberikan entry/stop/target/R-multiple."
+        )
+        _r = compute_wave_alpha(f"{_tk_wa}.JK")
+        if _r.get("_error"):
+            st.warning(f"⚠️ {_r['_error']}")
+        else:
+            render_all(_r, include_nan=False)
+except ImportError as _e:
+    st.warning(f"wave-alpha belum terinstal: {_e}")
+except Exception as _e:
+    st.error(f"Error wave-alpha: {_e}")

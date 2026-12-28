@@ -33,7 +33,8 @@ def compute_seasonality(tk):
     """
     tk_db = tk.replace(".JK", "").upper()
 
-    # Ambil seluruh data historis (bukan hanya 1 tahun)
+    # Ambil data historis — coba DB dulu, fallback ke yfinance kalau kurang
+    df = None
     try:
         with _get_conn() as conn:
             df = pd.read_sql(
@@ -41,21 +42,81 @@ def compute_seasonality(tk):
                 conn, params=(tk_db,)
             )
     except Exception as e:
-        return {"_error": f"DB: {str(e)[:100]}"}
+        df = None
 
-    if df.empty or len(df) < 60:
-        return {"_error": f"Data {tk_db} kurang (hanya {len(df)} baris)"}
+    # Kalau DB kurang dari 24 bulan, coba yfinance (biasanya 5+ tahun)
+    need_yfinance = (df is None or df.empty or
+                     (pd.to_datetime(df["date"]).min().year >= pd.Timestamp.now().year - 1))
+    # SEASONALITY_YF_FALLBACK_V2 — curl_cffi + download, multiple attempts
+    if need_yfinance:
+        try:
+            import yfinance as yf
+            tk_jk = tk if tk.endswith(".JK") else f"{tk}.JK"
+            yf_df = None
+
+            # Attempt 1: curl_cffi + Ticker.history (works for 1y, try 5y)
+            try:
+                from curl_cffi import requests as curl_requests
+                s = curl_requests.Session(impersonate="chrome110")
+                yf_df = yf.Ticker(tk_jk, session=s).history(period="5y", auto_adjust=False)
+            except Exception:
+                yf_df = None
+
+            # Attempt 2: curl_cffi + download (explicit start date)
+            if yf_df is None or yf_df.empty:
+                try:
+                    from curl_cffi import requests as curl_requests
+                    s = curl_requests.Session(impersonate="chrome110")
+                    yf_df = yf.download(tk_jk, start="2022-01-01",
+                                        progress=False, auto_adjust=False, session=s)
+                except Exception:
+                    yf_df = None
+
+            # Attempt 3: plain Ticker.history period="max"
+            if yf_df is None or yf_df.empty:
+                try:
+                    yf_df = yf.Ticker(tk_jk).history(period="max", auto_adjust=False)
+                except Exception:
+                    yf_df = None
+
+            # Attempt 4: plain download period="max"
+            if yf_df is None or yf_df.empty:
+                try:
+                    yf_df = yf.download(tk_jk, period="max", progress=False, auto_adjust=False)
+                except Exception:
+                    yf_df = None
+
+            if yf_df is not None and not yf_df.empty:
+                if isinstance(yf_df.columns, pd.MultiIndex):
+                    yf_df.columns = yf_df.columns.get_level_values(0)
+                yf_df = yf_df.reset_index()
+                date_col = "Date" if "Date" in yf_df.columns else yf_df.columns[0]
+                yf_df["date"] = pd.to_datetime(yf_df[date_col]).dt.strftime("%Y-%m-%d")
+                yf_df["close"] = yf_df["Close"].astype(float)
+                yf_df = yf_df[["date", "close"]].dropna()
+
+                if df is not None and not df.empty:
+                    df_yf = yf_df.copy()
+                    df_db = df[["date", "close"]].copy()
+                    df = pd.concat([df_db, df_yf]).drop_duplicates(subset=["date"], keep="last").sort_values("date")
+                else:
+                    df = yf_df
+        except Exception:
+            pass
+
+    if df is None or df.empty or len(df) < 60:
+        return {"_error": f"Data {tk_db} kurang (hanya {len(df) if df is not None else 0} baris)"}
 
     df["date"] = pd.to_datetime(df["date"])
     df = df.set_index("date").sort_index()
 
     # ---- 1. Monthly analysis ----
     # Resample monthly return
-    monthly_close = df["close"].resample("M").last().dropna()
+    monthly_close = df["close"].resample("ME").last().dropna()
     monthly_ret = monthly_close.pct_change().dropna() * 100  # %
 
-    if len(monthly_ret) < 12:
-        return {"_error": f"Butuh minimal 12 bulan data, hanya ada {len(monthly_ret)}"}
+    if len(monthly_ret) < 11:
+        return {"_error": f"Butuh minimal 11 bulan data, hanya ada {len(monthly_ret)}"}
 
     monthly_df = pd.DataFrame({
         "year": monthly_ret.index.year,
@@ -81,7 +142,7 @@ def compute_seasonality(tk):
     month_stats = month_stats.sort_values("avg_return", ascending=False)
 
     # ---- 2. Yearly summary ----
-    yearly_close = df["close"].resample("Y").last().dropna()
+    yearly_close = df["close"].resample("YE").last().dropna()
     yearly_ret = yearly_close.pct_change().dropna() * 100
     yearly_df = pd.DataFrame({
         "year": yearly_ret.index.year,

@@ -77,16 +77,38 @@ def normalize(df: pd.DataFrame, default_ticker: str = "") -> pd.DataFrame:
     if "low" not in df.columns: df["low"] = df["close"]
     if "volume" not in df.columns: df["volume"] = 0
 
-    # Parsing Tanggal Indonesia
+    # Parsing Tanggal Indonesia — PARSER_FIX_PERMANENT
+    # Support both Indonesian (Agustus) and English (August) month names.
+    # No default to January — raise/fallback instead.
     def parse_indo_date(val):
         if pd.isna(val): return pd.NaT
         val = str(val).strip()
-        month_map = {"jan": "01", "feb": "02", "mar": "03", "apr": "04", "mei": "05", "jun": "06", "jul": "07", "agu": "08", "sep": "09", "okt": "10", "nov": "11", "des": "12"}
-        match = re.search(r"(\d+)\s+([a-zA-Z]+)\s+(\d+)", val)
+        # Month map: Indonesian + English (all 3-letter prefixes)
+        month_map = {
+            "jan": "01", "feb": "02", "mar": "03", "apr": "04",
+            "mei": "05", "may": "05",  # Mei (ID) + May (EN)
+            "jun": "06", "jul": "07",
+            "agu": "08", "aug": "08",  # Agustus (ID) + August (EN)
+            "sep": "09",
+            "okt": "10", "oct": "10",  # Oktober (ID) + October (EN)
+            "nov": "11",
+            "des": "12", "dec": "12",  # Desember (ID) + December (EN)
+        }
+        # Format 1: "28 August 2026" or "28 Agustus 2026"
+        match = re.search(r"(\d+)\s+([a-zA-Z]+)\s+(\d{4})", val)
         if match:
             day, month_str, year = match.groups()
-            month = month_map.get(month_str.lower()[:3], "01")
-            return pd.to_datetime(f"{year}-{month}-{day}")
+            month = month_map.get(month_str.lower()[:3])
+            if month:  # only if recognized (NO default!)
+                return pd.to_datetime(f"{year}-{month}-{day}", errors="coerce")
+        # Format 2: "August 28, 2026" or "Agustus 28, 2026"
+        match = re.search(r"([a-zA-Z]+)\s+(\d+),?\s+(\d{4})", val)
+        if match:
+            month_str, day, year = match.groups()
+            month = month_map.get(month_str.lower()[:3])
+            if month:
+                return pd.to_datetime(f"{year}-{month}-{day}", errors="coerce")
+        # Format 3: ISO "2026-08-28" or "2026/08/28" — let pandas handle
         return pd.to_datetime(val, errors="coerce")
 
     if "date_raw" in df.columns:
