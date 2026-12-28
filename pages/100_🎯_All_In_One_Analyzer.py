@@ -6235,3 +6235,314 @@ except ImportError as _e:
     st.warning(f"Watchlist module belum ada: {_e}")
 except Exception as _e:
     st.error(f"Error watchlist: {_e}")
+
+
+# ==================== PORTFOLIO TRACKER ====================
+try:
+    from utils.portfolio_tracker import (
+        add_holding, list_holdings, remove_holding, update_holding
+    )
+    from utils.portfolio_analytics import (
+        compute_portfolio_analytics, compute_portfolio_vs_ihsg
+    )
+    import pandas as _pd
+
+    st.divider()
+    st.header("💼 Portfolio Tracker — Holdings & P/L")
+    st.caption(
+        "Simpan holding Anda di sini. P/L dihitung otomatis dengan harga terkini. "
+        "Compare return vs IHSG untuk tahu apakah outperform pasar."
+    )
+
+    # Add form
+    with st.expander("➕ Tambah Holding"):
+        _pcol1, _pcol2, _pcol3, _pcol4 = st.columns(4)
+        _pt_ticker = _pcol1.text_input("Ticker", key="pt_ticker", placeholder="BBCA")
+        _pt_qty = _pcol2.number_input("Qty (lembar)", min_value=1.0, step=100.0, key="pt_qty")
+        _pt_price = _pcol3.number_input("Avg Price (Rp)", min_value=1.0, step=10.0, key="pt_price")
+        _pt_date = _pcol4.text_input("Tgl Beli (YYYY-MM-DD)", key="pt_date",
+                                     placeholder="2026-12-01")
+        if st.button("💾 Simpan Holding", key="pt_add_btn"):
+            if _pt_ticker.strip() and _pt_qty > 0 and _pt_price > 0:
+                _ok, _msg = add_holding(_pt_ticker, _pt_qty, _pt_price, _pt_date)
+                st.success(_msg) if _ok else st.error(_msg)
+                if _ok:
+                    st.rerun()
+            else:
+                st.warning("Lengkapi ticker, qty, dan harga")
+
+    # Load & show holdings
+    _pt_holdings = list_holdings()
+    if not _pt_holdings:
+        st.info("📭 Belum ada holding. Tambah lewat form di atas.")
+    else:
+        # Analytics
+        with st.spinner(f"Loading prices for {len(_pt_holdings)} holdings..."):
+            _pt_r = compute_portfolio_analytics(_pt_holdings)
+
+        if _pt_r.get("_error"):
+            st.error(f"⚠️ {_pt_r['_error']}")
+        else:
+            _s = _pt_r["_summary"]
+
+            # Top metrics
+            _pm1, _pm2, _pm3, _pm4 = st.columns(4)
+            _pm1.metric("Total Cost", f"Rp {_s['POS.Total_Cost']:,.0f}")
+            _pm2.metric("Total Value", f"Rp {_s['POS.Total_Value']:,.0f}")
+            _pm3.metric(
+                "Total P/L",
+                f"Rp {_s['POS.Total_PnL']:+,.0f}",
+                f"{_s['POS.Total_PnL_%']:+.2f}%",
+                delta_color="normal" if _s['POS.Total_PnL'] >= 0 else "inverse"
+            )
+            _pm4.metric(
+                "Holdings",
+                f"{_s['POS.Holdings_Count']}",
+                f"🏆{_s['POS.Winners']} · 🔻{_s['POS.Losers']}"
+            )
+
+            # Best/worst ticker
+            _pm5, _pm6 = st.columns(2)
+            _pm5.metric(f"🏆 Best: {_s['POS.Best_Ticker']}",
+                       f"{_s['POS.Best_PnL_%']:+.2f}%")
+            _pm6.metric(f"🔻 Worst: {_s['POS.Worst_Ticker']}",
+                       f"{_s['POS.Worst_PnL_%']:+.2f}%")
+
+            # Holdings table
+            _pt_df = _pd.DataFrame(_pt_r["_rows"])
+            st.subheader("📊 Holdings Detail")
+            st.dataframe(_pt_df, width="stretch", hide_index=True)
+
+            # Allocation pie chart (via bar chart if pie not available)
+            st.subheader("🎯 Allocation")
+            _alloc_df = _pd.DataFrame(_pt_r["_allocation"])
+            st.bar_chart(_alloc_df.set_index("ticker")["pct"])
+
+            # Vs IHSG
+            _pt_ihsg = compute_portfolio_vs_ihsg(_pt_holdings)
+            if not _pt_ihsg.get("_error"):
+                _pm7, _pm8, _pm9 = st.columns(3)
+                _pm7.metric("Portfolio Return", f"{_pt_ihsg['POS.VS_IHSG.Portfolio_%']:+.2f}%")
+                _pm8.metric("IHSG Return", f"{_pt_ihsg['POS.VS_IHSG.IHSG_%']:+.2f}%")
+                _pm9.metric(
+                    "Relative Strength",
+                    f"{_pt_ihsg['POS.VS_IHSG.RS_%']:+.2f}%",
+                    _pt_ihsg['POS.VS_IHSG.Status'],
+                    delta_color="normal" if _pt_ihsg['POS.VS_IHSG.RS_%'] >= 0 else "inverse"
+                )
+
+            # Delete holding form
+            with st.expander("🗑️ Hapus Holding"):
+                _del_opts = {h["id"]: f"#{h['id']} {h['ticker']} × {h['qty']:,.0f} @ {h['avg_price']:,.0f}"
+                             for h in _pt_holdings}
+                _del_id = st.selectbox(
+                    "Pilih holding:",
+                    options=list(_del_opts.keys()),
+                    format_func=lambda x: _del_opts[x],
+                    key="pt_del_id"
+                )
+                if st.button("🗑️ Hapus", key="pt_del_btn"):
+                    _ok, _msg = remove_holding(_del_id)
+                    st.success(_msg) if _ok else st.error(_msg)
+                    if _ok:
+                        st.rerun()
+except ImportError as _e:
+    st.warning(f"Portfolio Tracker module belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error Portfolio Tracker: {_e}")
+
+
+# ==================== ALERT SYSTEM ====================
+try:
+    from utils.alerts import (
+        add_alert, list_alerts, remove_alert, toggle_alert,
+        reset_trigger, ALERT_TYPES
+    )
+    from utils.alert_evaluator import evaluate_alerts
+    import pandas as _pd
+
+    st.divider()
+    st.header("🔔 Alert System — Notifikasi Otomatis")
+    st.caption(
+        "Set alert untuk kondisi tertentu. Sistem akan cek otomatis saat Anda buka page ini. "
+        "Contoh: BBCA < 5,700 (entry point) · BBRI RSI > 70 (overbought) · BMRI PE < 10 (undervalued)."
+    )
+
+    # Add form
+    with st.expander("➕ Tambah Alert Baru"):
+        _al_c1, _al_c2, _al_c3, _al_c4 = st.columns([1, 2, 1, 2])
+        _al_ticker = _al_c1.text_input("Ticker", key="al_ticker", placeholder="BBCA")
+        _al_type = _al_c2.selectbox(
+            "Tipe alert",
+            options=list(ALERT_TYPES.keys()),
+            format_func=lambda x: f"{ALERT_TYPES[x]}",
+            key="al_type"
+        )
+        _al_value = _al_c3.number_input("Nilai (kosongkan jika tidak perlu)",
+                                        min_value=0.0, value=0.0, key="al_value")
+        _al_notes = _al_c4.text_input("Catatan (opsional)", key="al_notes")
+
+        if st.button("💾 Simpan Alert", key="al_add_btn"):
+            if _al_ticker.strip():
+                val_arg = None if _al_type in ("bandar_accumulation", "seasonality_good") else _al_value
+                if val_arg == 0.0 and _al_type not in ("bandar_accumulation", "seasonality_good"):
+                    st.warning("Isi nilai target")
+                else:
+                    _ok, _msg = add_alert(_al_ticker, _al_type, val_arg, _al_notes)
+                    st.success(_msg) if _ok else st.error(_msg)
+                    if _ok:
+                        st.rerun()
+            else:
+                st.warning("Isi ticker")
+
+    # Load & evaluate
+    _al_all = list_alerts()
+    if not _al_all:
+        st.info("📭 Belum ada alert. Tambah lewat form di atas.")
+    else:
+        _al_active = [a for a in _al_all if a["active"]]
+
+        with st.spinner(f"Evaluating {len(_al_active)} active alerts..."):
+            _al_eval = evaluate_alerts(_al_active)
+
+        # Triggered alerts (highlighted)
+        _al_triggered = [e for e in _al_eval if e["triggered_now"]]
+        if _al_triggered:
+            st.success(f"🔔 **{len(_al_triggered)} alert TRIGGERED!**")
+            for e in _al_triggered:
+                st.warning(
+                    f"🔔 **{e['ticker']}** — {e['alert_label']} "
+                    f"(target: {e['target_value']}, current: {e['current_value']})"
+                    + (f" · _{e['notes']}_" if e['notes'] else "")
+                )
+
+        # All alerts table
+        st.subheader("📋 Semua Alert")
+        _al_df = _pd.DataFrame(_al_eval)
+        if not _al_df.empty:
+            _al_df_display = _al_df[[
+                "status_icon", "ticker", "alert_label", "target_value",
+                "current_value", "notes"
+            ]].copy()
+            _al_df_display.columns = ["Status", "Ticker", "Tipe", "Target", "Current", "Notes"]
+            st.dataframe(_al_df_display, width="stretch", hide_index=True)
+
+        # Manage alerts
+        with st.expander("⚙️ Kelola Alert"):
+            _al_mgmt_opts = {a["id"]: f"#{a['id']} {a['ticker']} — {a['alert_label']} "
+                                       f"({_al_eval[i]['status_icon'] if i < len(_al_eval) else '?'})"
+                            for i, a in enumerate(_al_active)}
+            if _al_mgmt_opts:
+                _al_sel = st.selectbox(
+                    "Pilih alert:",
+                    options=list(_al_mgmt_opts.keys()),
+                    format_func=lambda x: _al_mgmt_opts[x],
+                    key="al_mgmt_sel"
+                )
+                _al_b1, _al_b2, _al_b3 = st.columns(3)
+                if _al_b1.button("🔄 Reset trigger", key="al_reset", width="stretch"):
+                    _ok, _msg = reset_trigger(_al_sel)
+                    st.info(_msg)
+                    st.rerun()
+                if _al_b2.button("⏸️ Nonaktifkan", key="al_toggle", width="stretch"):
+                    _ok, _msg = toggle_alert(_al_sel)
+                    st.info(_msg)
+                    st.rerun()
+                if _al_b3.button("🗑️ Hapus", key="al_del", width="stretch"):
+                    _ok, _msg = remove_alert(_al_sel)
+                    st.info(_msg)
+                    st.rerun()
+except ImportError as _e:
+    st.warning(f"Alert module belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error alert: {_e}")
+
+
+# ==================== WATCHLIST SCORING ====================
+try:
+    from utils.watchlist_scoring import compute_watchlist_scores
+    from utils.watchlist import get_tickers as _wl_get_tickers
+
+    st.divider()
+    st.header("🏆 Watchlist Scoring — Rank Semua Favorit")
+    st.caption(
+        "Composite score 0-100 untuk setiap ticker di watchlist: "
+        "Technical 30% · Fundamental 20% · Bandar 25% · Seasonality 10% · RS 15%. "
+        "Sort dari best → worst. Cocok untuk prioritas entry."
+    )
+
+    _wls_tickers = _wl_get_tickers()
+    if not _wls_tickers:
+        st.info("📭 Watchlist kosong. Tambah saham ke watchlist dulu (section ⭐ Watchlist di atas).")
+    else:
+        if st.button(f"🚀 Score {len(_wls_tickers)} saham di watchlist", key="wls_run", width="stretch"):
+            with st.spinner(f"Computing scores untuk {len(_wls_tickers)} ticker (bisa 30-60 detik)..."):
+                _wls_r = compute_watchlist_scores(_wls_tickers)
+
+            if _wls_r.get("_error"):
+                st.error(f"⚠️ {_wls_r['_error']}")
+            else:
+                _s = _wls_r["_summary"]
+
+                # Summary metrics
+                _wls_c1, _wls_c2, _wls_c3, _wls_c4 = st.columns(4)
+                _wls_c1.metric("Total Tickers", _s["Total_Tickers"])
+                _wls_c2.metric("Valid Scores", _s["Valid_Scores"])
+                _wls_c3.metric("Avg Score", f"{_s['Avg_Score']}/100")
+                _wls_c4.metric("🔔 Alert Triggered", _s["Alert_Triggered_Count"])
+
+                # Top 3 highlight
+                if _s["Top_3"]:
+                    st.success(f"🏆 **Top 3 buy candidates**: {' · '.join(_s['Top_3'])}")
+
+                # Full table
+                _wls_df = pd.DataFrame(_wls_r["_rows"])
+
+                # Display compact
+                _cols_show = [
+                    "ticker", "score", "price", "tech_s", "fund_s", "bandar_s",
+                    "season_s", "rs_s", "bandar_signal", "rsi", "pe", "alert_triggered"
+                ]
+                _cols_show = [c for c in _cols_show if c in _wls_df.columns]
+                _wls_show = _wls_df[_cols_show].copy()
+                _wls_show.columns = [
+                    {"ticker": "Ticker", "score": "Composite",
+                     "price": "Price", "tech_s": "Tech",
+                     "fund_s": "Fund", "bandar_s": "Bandar",
+                     "season_s": "Season", "rs_s": "RS",
+                     "bandar_signal": "Bandar Signal",
+                     "rsi": "RSI", "pe": "PE",
+                     "alert_triggered": "🔔"}.get(c, c)
+                    for c in _cols_show
+                ]
+
+                st.dataframe(_wls_show, width="stretch", hide_index=True)
+
+                # Component detail expander
+                with st.expander("🔍 Detail Komponen per Ticker"):
+                    for row in _wls_r["_rows"]:
+                        if row["score"] is None:
+                            continue
+                        st.markdown(f"**{row['ticker']}** — Score **{row['score']}/100**")
+                        st.markdown(
+                            f"- Technical: **{row['tech_s']}** · RSI {row['rsi']} · MA {row['ma_signal']}\n"
+                            f"- Fundamental: **{row['fund_s']}** · PE {row['pe']} · PBV {row['pbv']} · ROE {row['roe_pct']}%\n"
+                            f"- Bandar: **{row['bandar_s']}** · signal `{row['bandar_signal']}` · net {row['bandar_net_pct']}%\n"
+                            f"- Seasonality: **{row['season_s']}** · bulan ini {row['season_ret']}%\n"
+                            f"- RS: **{row['rs_s']}** · 3M RS {row['rs_3m']}%\n"
+                        )
+
+                # Quick actions
+                _wls_sel = st.selectbox(
+                    "Klik untuk analisis / set ticker aktif:",
+                    options=[""] + [r["ticker"] for r in _wls_r["_rows"] if r["score"] is not None],
+                    key="wls_sel"
+                )
+                if _wls_sel:
+                    st.session_state["ev3_last_tk"] = _wls_sel
+                    st.info(f"✅ **{_wls_sel}** diset sebagai ticker aktif — scroll ke atas untuk analisis penuh")
+
+except ImportError as _e:
+    st.warning(f"Watchlist scoring module belum ada: {_e}")
+except Exception as _e:
+    st.error(f"Error watchlist scoring: {_e}")
