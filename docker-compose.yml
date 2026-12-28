@@ -1,34 +1,53 @@
-version: '3.8'
-
 services:
-  super-app:
-    build: .
-    container_name: idx-super-app
+  streamlit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: idx-super-app:latest
+    container_name: idx-streamlit
+    restart: unless-stopped
     ports:
       - "8501:8501"
     volumes:
-      # Mount database agar data tidak hilang saat container restart
-      - ./stock_data.db:/app/stock_data.db
-      - ./data:/app/data
+      # Seluruh project di-mount (kode + DB + data + WAL files)
+      # Kode dari host, runtime dari container — changes langsung berlaku
+      - .:/home/server/idx-super-app
+
+      # Stockbit session (read-only) — untuk broker summary & bandar detect
+      - /root/.config/idx:/root/.config/idx:ro
+
+      # External data directories (kalau ada)
+      - /home/server/quant-ohlcv-feature:/home/server/quant-ohlcv-feature:ro
+      - /home/server/idx-bei:/home/server/idx-bei:ro
+      - /home/server/ai-saham:/home/server/ai-saham:ro
     environment:
-      # Ganti URL ini sesuai dengan service/domain kamu
-      - BOZ_URL=http://boz:3000
-      - IDX_UI_URL=http://idx-ui:3001
-      - API_URL=http://idx-api:8000
-    restart: unless-stopped
+      - TZ=Asia/Jakarta
+      - PYTHONUNBUFFERED=1
+      - STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+    working_dir: /home/server/idx-super-app
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8501/_stcore/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    # Resource limits (opsional, sesuaikan dengan hardware)
+    # deploy:
+    #   resources:
+    #     limits:
+    #       memory: 4G
+    #       cpus: '2.0'
 
-  # --- CONTOH SERVICE LAIN (Hapus jika tidak dipakai) ---
-  
-  # boz:
-  #   build: ../BOZ
-  #   container_name: boz-nextjs
-  #   ports:
-  #     - "3000:3000"
+  # idx-mcp service (optional) — untuk integrasi MCP via HTTP
+  # Jalankan kalau Anda pakai MCP workflow
+  # idx-mcp:
+  #   image: idx-super-app:latest
+  #   container_name: idx-mcp
   #   restart: unless-stopped
-
-  # idx-api:
-  #   build: ../IDX-API
-  #   container_name: idx-api
+  #   command: ["idx", "mcp", "--http", "0.0.0.0:8765", "--allowed-host", "*"]
   #   ports:
-  #     - "8000:8000"
-  #   restart: unless-stopped
+  #     - "8765:8765"
+  #   volumes:
+  #     - /root/.config/idx:/root/.config/idx:ro
+  #   environment:
+  #     - TZ=Asia/Jakarta
