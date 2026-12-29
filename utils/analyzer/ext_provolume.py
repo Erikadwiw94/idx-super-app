@@ -1,17 +1,21 @@
-"""Pro Volume Profile + TPO via pro-volume-profile (v2 API)."""
+"""Pro Volume Profile + TPO via pro-volume-profile v2.
+
+WORKAROUND: library has type inconsistency bug — `price_bucket_engine.quantize`
+mixes float (price from Candle) with Decimal (`_tick_size_inv`). Monkey-patch
+`_tick_size_inv` to float after engine init.
+"""
 import numpy as np
 import pandas as pd
+from decimal import Decimal
 import streamlit as st
 
 
 def _find_candle_class():
-    """Try multiple import paths for Candle class."""
-    paths = [
+    for mod_path, cls_name in [
         ("volume_profile.orchestrator", "Candle"),
         ("volume_profile.models.candle", "Candle"),
         ("volume_profile.models", "Candle"),
-    ]
-    for mod_path, cls_name in paths:
+    ]:
         try:
             mod = __import__(mod_path, fromlist=[cls_name])
             cls = getattr(mod, cls_name, None)
@@ -22,6 +26,25 @@ def _find_candle_class():
     return None
 
 
+def _patch_engine_for_float(engine):
+    """WORKAROUND: library bug — convert _tick_size_inv & _tick_size to float."""
+    patched = 0
+    for attr_name in ["_bucket_engine", "_engine", "_profile_engine"]:
+        sub = getattr(engine, attr_name, None)
+        if sub is None:
+            continue
+        for sub_attr in ["_tick_size_inv", "_tick_size", "tick_size", "tick_size_inv"]:
+            try:
+                if hasattr(sub, sub_attr):
+                    v = getattr(sub, sub_attr)
+                    if isinstance(v, Decimal):
+                        setattr(sub, sub_attr, float(v))
+                        patched += 1
+            except Exception:
+                pass
+    return patched
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def compute_provolume(tk):
     from utils.analyzer.ext_pineta import fetch_prices_simple
@@ -30,7 +53,7 @@ def compute_provolume(tk):
         return {"_error": f"Data kurang: {tk}"}
 
     try:
-        from volume_profile.config import VolumeProfileConfig
+        from volume_profile.config import VolumeProfileConfig, InstrumentConfig
         from volume_profile.orchestrator import VolumeProfileEngine
     except ImportError:
         return {"_error": "pip install pro-volume-profile"}
@@ -39,41 +62,60 @@ def compute_provolume(tk):
     if Candle is None:
         return {"_error": "Candle class tidak ditemukan"}
 
-    try:
-        cfg = VolumeProfileConfig(value_area_pct=0.7, auto_detect_tick_size=True)
-        engine = VolumeProfileEngine(cfg)
-    except Exception as e:
-        return {"_error": f"Config: {str(e)[:100]}"}
+    # Try explicit InstrumentConfig with float tick_size
+    engine = None
+    cfg_error = None
+    for cfg_attempt in [
+        lambda: VolumeProfileConfig(
+            instrument=InstrumentConfig(symbol=tk.replace(".JK", ""), tick_size=1.0),
+            value_area_pct=0.7,
+            auto_detect_tick_size=False,
+        ),
+        lambda: VolumeProfileConfig(value_area_pct=0.7, auto_detect_tick_size=True),
+    ]:
+        try:
+            cfg = cfg_attempt()
+            engine = VolumeProfileEngine(cfg)
+            break
+        except Exception as e:
+            cfg_error = f"{type(e).__name__}: {str(e)[:80]}"
+            continue
 
-    # Feed candles — strip tz (yfinance returns tz-aware index)
+    if engine is None:
+        return {"_error": f"Config: {cfg_error or 'unknown'}"}
+
+    # WORKAROUND: monkey-patch _tick_size_inv to float
+    patched = _patch_engine_for_float(engine)
+
+    # Feed candles — all float
     fed_count = 0
     feed_error = None
 
     for idx, row in df.iterrows():
-        o = float(row["Open"])
-        h = float(row["High"])
-        l = float(row["Low"])
-        c = float(row["Close"])
-        v = float(row["Volume"])
-
         ts = pd.Timestamp(idx)
-        # KEY FIX: strip tz — Candle/process_candle fails with tz-aware
         if ts.tz is not None:
             ts = ts.tz_localize(None)
 
         try:
-            candle = Candle(timestamp=ts, open=o, high=h, low=l, close=c, volume=v)
+            candle = Candle(
+                timestamp=ts,
+                open=float(row["Open"]),
+                high=float(row["High"]),
+                low=float(row["Low"]),
+                close=float(row["Close"]),
+                volume=float(row["Volume"]),
+            )
             engine.process_candle(candle)
             fed_count += 1
         except Exception as e:
-            feed_error = f"{type(e).__name__}: {str(e)[:100]}"
+            feed_error = f"{type(e).__name__}: {str(e)[:120]}"
             break
 
     if fed_count == 0:
-        return {"_error": f"process_candle gagal: {feed_error or 'unknown'}"}
+        return {"_error": f"process_candle gagal (patched={patched}): {feed_error or 'unknown'}"}
 
     # Get profile
-    results = {"PROVP.Candles_Fed": fed_count}
+    results = {"PROVP.Candles_Fed": fed_count, "PROVP.Patched_Attrs": patched}
 
     try:
         profile = engine.get_profile()
@@ -104,7 +146,6 @@ def compute_provolume(tk):
     except Exception as e:
         results["PROVP.Profile_Error"] = str(e)[:80]
 
-    # Diagnostic if no POC
     if "PROVP.POC" not in results:
         try:
             profile = engine.get_profile()
