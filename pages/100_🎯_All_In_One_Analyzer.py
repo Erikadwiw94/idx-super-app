@@ -5961,7 +5961,6 @@ except Exception as _e:
     st.error(f"Error tradingview-indicators: {_e}")
 
 
-# [Section TA-BOX disabled — PyPI package TA-Box 0.0.1a1.dev5 broken (Cython build fail)]
 
 # ==================== PORTFOLIO-LIB (129 indicators + risk) ====================
 try:

@@ -9,7 +9,7 @@ import streamlit as st
 from hexital.indicators import (
     SMA, EMA, WMA, HMA, RSI, MACD, ATR, ADX,
     BBANDS, STOCH, CCI, MFI, OBV, ROC, TRIX,
-    VWAP, PSAR, KELTNER,
+    VWAP, PSAR,
 )
 
 
@@ -34,7 +34,7 @@ HEXITAL_CALLS = [
     ("VWAP", VWAP, None),
     ("PSAR", PSAR, None),
     ("Donchian", 20),
-    ("KELTNER", KELTNER, 20),
+    ("KELTNER", 20),
 ]
 
 
