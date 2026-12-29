@@ -1,4 +1,8 @@
-"""pyindicators — unique indicators: NWE, Order Blocks, ZLEMA Envelope."""
+"""pyindicators — unique indicators: NWE, Order Blocks, ZLEMA Envelope.
+
+FIX: previous version had bug — `calls` list defined but never looped.
+Also: rsi needs source_column="close" (not source="close").
+"""
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -16,7 +20,7 @@ def compute_pyindicators(tk):
     if df is None or df.empty or len(df) < 30:
         return {"_error": f"Data kurang: {tk}"}
 
-    # Clean df — lowercase columns
+    # Use SAME d for all calls — pyindicators mutate d in place (chaining)
     d = df.copy()
     d.columns = [str(c).lower().replace(" ", "_") for c in d.columns]
 
@@ -24,48 +28,34 @@ def compute_pyindicators(tk):
     skipped = 0
 
     def _flat(prefix, res):
-        """Extract all numeric values from DataFrame/Series/scalar."""
+        """Extract all numeric columns from DataFrame/Series."""
         if res is None:
             return 0
         count = 0
         try:
             if isinstance(res, pd.DataFrame):
+                if res.empty:
+                    return 0
                 last = res.iloc[-1]
                 for col in res.columns:
                     v = last[col]
-                    if v is not None and not (isinstance(v, (int, float, np.number)) and np.isnan(v)):
+                    if v is not None and isinstance(v, (int, float, np.number)) and not np.isnan(v):
                         try:
                             results[f"{prefix}.{col}"] = float(v)
                             count += 1
                         except (TypeError, ValueError):
                             pass
             elif isinstance(res, pd.Series):
-                v = res.iloc[-1]
-                if v is not None and not np.isnan(v):
-                    try:
+                if not res.empty:
+                    v = res.iloc[-1]
+                    if v is not None and isinstance(v, (int, float, np.number)) and not np.isnan(v):
                         results[prefix] = float(v)
                         count += 1
-                    except (TypeError, ValueError):
-                        pass
-            elif isinstance(res, (int, float, np.number)):
-                if not np.isnan(res):
-                    results[prefix] = float(res)
-                    count += 1
-            elif isinstance(res, dict):
-                for k, v in res.items():
-                    if v is not None and isinstance(v, (int, float, np.number)) and not np.isnan(v):
-                        try:
-                            results[f"{prefix}.{k}"] = float(v)
-                            count += 1
-                        except (TypeError, ValueError):
-                            pass
         except Exception:
             pass
         return count
 
-    # Indicator yang CONFIRMED ada di pyindicators:
-    # bollinger_bands, atr, nadaraya_watson_envelope, zero_lag_ema_envelope,
-    # order_blocks, supertrend
+    # ---- All confirmed working indicators + rsi fix ----
     calls = [
         ("bollinger_bands", lambda: pi.bollinger_bands(d)),
         ("atr", lambda: pi.atr(d)),
@@ -73,37 +63,23 @@ def compute_pyindicators(tk):
         ("zero_lag_ema_envelope", lambda: pi.zero_lag_ema_envelope(d)),
         ("order_blocks", lambda: pi.order_blocks(d)),
         ("supertrend", lambda: pi.supertrend(d)),
+        ("rsi", lambda: pi.rsi(d, source_column="close")),          # ← FIX signature
+        ("stochastic_oscillator", lambda: pi.stochastic_oscillator(d)),  # ← ADD
     ]
 
-    # RSI — butuh source arg — coba beberapa signature
-    if hasattr(pi, "rsi"):
-        for fn_attempt in [
-            lambda: pi.rsi(d, source="close"),
-            lambda: pi.rsi(d["close"]),
-            lambda: pi.rsi(d),
-        ]:
-            try:
-                res = fn_attempt()
-                if res is not None:
-                    _flat("PYIND.rsi", res)
-                    break
-            except Exception:
-                continue
-
-    # Indicator lain — cek apakah ada, skip kalau tidak
-    for name in ["stochastic", "keltner_channels", "donchian_channels", "ichimoku"]:
-        fn = getattr(pi, name, None)
-        if fn is None:
-            skipped += 1
-            continue
+    # ---- LOOP TO ACTUALLY EXECUTE (was missing!) ----
+    for name, fn in calls:
         try:
-            res = fn(d)
-            _flat(f"PYIND.{name}", res)
+            res = fn()
+            if res is not None:
+                _flat(f"PYIND.{name}", res)
+            else:
+                skipped += 1
         except Exception:
             skipped += 1
 
+    results["_count"] = len([k for k in results if not k.startswith("_")])
     if skipped:
         results["_skipped"] = skipped
-    results["_count"] = len([k for k in results if not k.startswith("_")])
     results["_source"] = f"pyindicators — {tk}"
     return results

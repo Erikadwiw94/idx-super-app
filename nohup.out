@@ -1,0 +1,11 @@
+2026-12-30 01:07:06.097 Uvicorn server started on :::8502
+WARNING: Static file serving is enabled, but no static folder found at /home/server/idx-super-app/static. To disable static file serving, set server.enableStaticServing to false.
+
+  You can now view your Streamlit app in your browser.
+
+  Local URL: http://localhost:8502
+  Network URL: http://192.168.161.1:8502
+  External URL: http://36.85.167.33:8502
+
+  Detected WSL. Using poll-based file watching for better compatibility. To force watchdog, set server.fileWatcherType = "watchdog".
+  Stopping...
