@@ -5673,7 +5673,7 @@ except Exception as _e:
 
 # HAZE_DISABLED — # ==================== HAZE-LIBRARY (215+ + pola harmonik) ====================
 try:
-    # from utils.analyzer.ext_haze import compute_haze  # DISABLED — import name salah
+    from utils.analyzer.ext_haze import compute_haze  # re-enabled — stub valid
     _tk_haze = st.session_state.get("ev3_last_tk", "")
     if _tk_haze:
         st.divider()

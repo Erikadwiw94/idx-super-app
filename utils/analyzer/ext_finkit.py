@@ -30,7 +30,7 @@ FINKIT_CALLS = [
     ("rsi", (14,), "RSI_14"),
     ("rsi", (21,), "RSI_21"),
     ("macd", (12, 26, 9), "MACD"),
-    ("stoch", (14, 3, 3), "STOCH"),
+    # ("stoch", (14, 3, 3), "STOCH"),
     ("stochrsi", (14,), "STOCHRSI_14"),
     ("cci", (14,), "CCI_14"),
     ("cmo", (14,), "CMO_14"),
