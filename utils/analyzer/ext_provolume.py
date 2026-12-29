@@ -1,3 +1,3 @@
-"""Pro Volume Profile — library Decimal bug, stub."""
+"""Pro Volume Profile — stub karena library bug Decimal."""
 def compute_provolume(tk):
-    return {"_error": "Pro Volume: library bug Decimal/float. Alternatif: Market Profile TPO (sudah working)."}
+    return {"_error": "Pro Volume: library bug Decimal. Pakai section 'Market Profile TPO' (sudah working)."}
